@@ -2,6 +2,10 @@ import XCTest
 @testable import VPNBypassCore
 
 final class SuffixRouteOwnershipTests: XCTestCase {
+    private let directGateway = "192.168.1.1"
+    private let vpnGateway = "10.0.0.1"
+    private let ownerToken = "12345678-1234-1234-1234-123456789abc"
+
     func testExactDestinationWithSameGatewayIsBorrowed() {
         XCTAssertEqual(
             SuffixRouteOwnership.disposition(
@@ -76,6 +80,55 @@ final class SuffixRouteOwnershipTests: XCTestCase {
             expectedGateway: "192.168.1.1",
             currentGateway: "10.0.0.1"
         ))
+    }
+
+    func testGenericAddSameGatewayInvalidatesSuffixOwnershipAndMakesOldReleaseANoOp() {
+        let original = SuffixRouteOwner(gateway: directGateway, ownerToken: ownerToken)
+        let afterGenericAdd = SuffixRouteOwnership.ownerAfterGenericMutation(original)
+
+        XCTAssertNil(afterGenericAdd)
+        XCTAssertFalse(SuffixRouteOwnership.canRelease(
+            owner: afterGenericAdd,
+            expectedGateway: directGateway,
+            expectedOwnerToken: ownerToken,
+            currentGateway: directGateway
+        ))
+    }
+
+    func testGenericAddDifferentGatewayMakesNextSuffixPrepareConflict() {
+        let original = SuffixRouteOwner(gateway: directGateway, ownerToken: ownerToken)
+        let afterGenericAdd = SuffixRouteOwnership.ownerAfterGenericMutation(original)
+
+        XCTAssertEqual(
+            SuffixRouteOwnership.prepareDisposition(
+                owner: afterGenericAdd,
+                currentGateway: vpnGateway,
+                desiredGateway: directGateway,
+                ownerToken: ownerToken
+            ),
+            .conflict
+        )
+    }
+
+    func testGenericRemoveRequiresSuffixPrepareToInstallAgain() {
+        let original = SuffixRouteOwner(gateway: directGateway, ownerToken: ownerToken)
+        let afterGenericRemove = SuffixRouteOwnership.ownerAfterGenericMutation(original)
+
+        XCTAssertNil(SuffixRouteOwnership.prepareDisposition(
+            owner: afterGenericRemove,
+            currentGateway: nil,
+            desiredGateway: directGateway,
+            ownerToken: ownerToken
+        ))
+    }
+
+    func testBatchGenericMutationsUseTheSameInvalidationPolicy() {
+        let original = SuffixRouteOwner(gateway: directGateway, ownerToken: ownerToken)
+        let afterBatchAdd = SuffixRouteOwnership.ownerAfterGenericMutation(original)
+        let afterBatchRemove = SuffixRouteOwnership.ownerAfterGenericMutation(original)
+
+        XCTAssertNil(afterBatchAdd)
+        XCTAssertNil(afterBatchRemove)
     }
 
     func testExactHostRouteParserRejectsDefaultAndWiderRoutes() {

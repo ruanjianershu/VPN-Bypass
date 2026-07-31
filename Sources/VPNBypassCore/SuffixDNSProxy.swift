@@ -203,9 +203,6 @@ private actor SuffixRouteLeaseRegistry {
         install: @escaping SuffixDNSRequestHandler.InstallRoute
     ) async -> SuffixRoutePreparation {
         guard !stopped else { return .conflict }
-        if let expiration = expirations[address], expiration > now {
-            return .owned
-        }
         if let existing = pending[address] {
             return await existing.value
         }
@@ -219,6 +216,10 @@ private actor SuffixRouteLeaseRegistry {
         if success == .owned {
             let leaseSeconds = TimeInterval(max(UInt32(1), ttl))
             expirations[address] = now.addingTimeInterval(leaseSeconds)
+        } else {
+            // A revalidation that no longer reports helper ownership must not
+            // leave a local TTL record able to trigger a later release.
+            expirations[address] = nil
         }
         return success
     }

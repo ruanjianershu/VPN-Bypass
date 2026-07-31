@@ -104,12 +104,8 @@ class HelperToolDelegate: NSObject, NSXPCListenerDelegate {
 // MARK: - Helper Tool Implementation
 
 class HelperTool: NSObject, HelperProtocol {
-    private struct SuffixOwnedRoute {
-        let gateway: String
-        let ownerToken: String
-    }
     private static let suffixRouteLock = NSLock()
-    private static var suffixOwnedRoutes: [String: SuffixOwnedRoute] = [:]
+    private static var suffixOwnedRoutes: [String: SuffixRouteOwner] = [:]
     
     // MARK: - Route Management
     
@@ -120,11 +116,11 @@ class HelperTool: NSObject, HelperProtocol {
             return
         }
 
-        // First try to delete existing route (ignore result)
-        _ = executeRoute(args: ["-n", "delete", destination])
-
-        // Add the new route
-        let result = executeRoute(args: buildRouteAddArgs(destination: destination, gateway: gateway, isNetwork: isNetwork))
+        let result = withGenericRouteMutation(destination: destination) {
+            // First try to delete existing route (ignore result)
+            _ = executeRoute(args: ["-n", "delete", destination])
+            return executeRoute(args: buildRouteAddArgs(destination: destination, gateway: gateway, isNetwork: isNetwork))
+        }
         reply(result.success, result.error)
     }
 
@@ -135,19 +131,20 @@ class HelperTool: NSObject, HelperProtocol {
         }
         Self.suffixRouteLock.lock()
         defer { Self.suffixRouteLock.unlock() }
-        if let owned = Self.suffixOwnedRoutes[destination] {
-            let sameSession = owned.gateway == gateway && owned.ownerToken == ownerToken
-            reply((sameSession ? SuffixRoutePreparation.owned : .conflict).rawValue, sameSession ? nil : "Suffix route is owned by another session")
+        let current = exactHostRouteGateway(destination: destination, desiredGateway: gateway)
+        if let preparation = SuffixRouteOwnership.prepareDisposition(
+            owner: Self.suffixOwnedRoutes[destination],
+            currentGateway: current,
+            desiredGateway: gateway,
+            ownerToken: ownerToken
+        ) {
+            reply(preparation.rawValue, preparation == .conflict ? "Existing suffix route has a different owner or gateway" : nil)
             return
         }
-        if let existing = exactHostRouteGateway(destination: destination, desiredGateway: gateway) {
-            let disposition = SuffixRouteOwnership.disposition(existingGateway: existing, desiredGateway: gateway) ?? .conflict
-            reply(disposition.rawValue, disposition == .conflict ? "Existing route has a different gateway" : nil)
-            return
-        }
+        Self.suffixOwnedRoutes[destination] = nil
         let add = executeRoute(args: buildRouteAddArgs(destination: destination, gateway: gateway, isNetwork: false))
         if add.success {
-            Self.suffixOwnedRoutes[destination] = SuffixOwnedRoute(gateway: gateway, ownerToken: ownerToken)
+            Self.suffixOwnedRoutes[destination] = SuffixRouteOwner(gateway: gateway, ownerToken: ownerToken)
             reply(SuffixRoutePreparation.owned.rawValue, nil)
             return
         }
@@ -171,7 +168,7 @@ class HelperTool: NSObject, HelperProtocol {
             return
         }
         let current = exactHostRouteGateway(destination: destination, desiredGateway: gateway)
-        guard SuffixRouteOwnership.canRelease(ownedGateway: owned.gateway, expectedGateway: gateway, currentGateway: current) else {
+        guard SuffixRouteOwnership.canRelease(owner: owned, expectedGateway: gateway, expectedOwnerToken: ownerToken, currentGateway: current) else {
             Self.suffixOwnedRoutes[destination] = nil
             reply(true, nil)
             return
@@ -187,7 +184,9 @@ class HelperTool: NSObject, HelperProtocol {
             return
         }
         
-        let result = executeRoute(args: ["-n", "delete", destination])
+        let result = withGenericRouteMutation(destination: destination) {
+            executeRoute(args: ["-n", "delete", destination])
+        }
         reply(result.success, result.error)
     }
     
@@ -215,11 +214,11 @@ class HelperTool: NSObject, HelperProtocol {
                 continue
             }
 
-            // First try to delete existing route (ignore result)
-            _ = executeRoute(args: ["-n", "delete", destination])
-
-            // Add the new route
-            let result = executeRoute(args: buildRouteAddArgs(destination: destination, gateway: gateway, isNetwork: isNetwork))
+            let result = withGenericRouteMutation(destination: destination) {
+                // First try to delete existing route (ignore result)
+                _ = executeRoute(args: ["-n", "delete", destination])
+                return executeRoute(args: buildRouteAddArgs(destination: destination, gateway: gateway, isNetwork: isNetwork))
+            }
             if result.success {
                 successCount += 1
             } else {
@@ -245,7 +244,9 @@ class HelperTool: NSObject, HelperProtocol {
                 continue
             }
 
-            let result = executeRoute(args: ["-n", "delete", destination])
+            let result = withGenericRouteMutation(destination: destination) {
+                executeRoute(args: ["-n", "delete", destination])
+            }
             if result.success {
                 successCount += 1
             } else {
@@ -281,6 +282,15 @@ class HelperTool: NSObject, HelperProtocol {
         } catch {
             return (false, error.localizedDescription)
         }
+    }
+
+    private func withGenericRouteMutation<T>(destination: String, _ body: () -> T) -> T {
+        Self.suffixRouteLock.lock()
+        defer { Self.suffixRouteLock.unlock() }
+        Self.suffixOwnedRoutes[destination] = SuffixRouteOwnership.ownerAfterGenericMutation(
+            Self.suffixOwnedRoutes[destination]
+        )
+        return body()
     }
 
     private func exactHostRouteGateway(destination: String, desiredGateway: String) -> String? {

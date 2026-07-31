@@ -11,6 +11,11 @@ enum SuffixRoutePreparation: Int, Equatable, Sendable {
     case conflict
 }
 
+struct SuffixRouteOwner: Equatable, Sendable {
+    let gateway: String
+    let ownerToken: String
+}
+
 enum SuffixRouteOwnership {
     /// `nil` means no exact host route exists and the helper may attempt an add.
     static func disposition(existingGateway: String?, desiredGateway: String) -> SuffixRoutePreparation? {
@@ -24,12 +29,48 @@ enum SuffixRouteOwnership {
         disposition(existingGateway: existingGateway, desiredGateway: desiredGateway) ?? .conflict
     }
 
+    /// Every legacy route mutation takes precedence over suffix DNS ownership.
+    /// The suffix session must re-prepare before it can answer another A query.
+    static func ownerAfterGenericMutation(_: SuffixRouteOwner?) -> SuffixRouteOwner? {
+        nil
+    }
+
+    /// Returns `nil` only when the helper may safely install a fresh suffix route.
+    static func prepareDisposition(
+        owner: SuffixRouteOwner?,
+        currentGateway: String?,
+        desiredGateway: String,
+        ownerToken: String
+    ) -> SuffixRoutePreparation? {
+        if let owner {
+            guard owner.gateway == desiredGateway, owner.ownerToken == ownerToken else {
+                return .conflict
+            }
+            if currentGateway == desiredGateway { return .owned }
+        }
+        return disposition(existingGateway: currentGateway, desiredGateway: desiredGateway)
+    }
+
     static func canRelease(
         ownedGateway: String,
         expectedGateway: String,
         currentGateway: String?
     ) -> Bool {
         ownedGateway == expectedGateway && currentGateway == expectedGateway
+    }
+
+    static func canRelease(
+        owner: SuffixRouteOwner?,
+        expectedGateway: String,
+        expectedOwnerToken: String,
+        currentGateway: String?
+    ) -> Bool {
+        guard let owner, owner.ownerToken == expectedOwnerToken else { return false }
+        return canRelease(
+            ownedGateway: owner.gateway,
+            expectedGateway: expectedGateway,
+            currentGateway: currentGateway
+        )
     }
 
     /// Parses `route -n get -host` output only when it names this exact host.

@@ -198,6 +198,32 @@ final class SuffixDNSProxyTests: XCTestCase {
         XCTAssertEqual(attemptCount, 2)
     }
 
+    func testCachedLeaseRevalidatesBeforeEveryDirectAnswer() async {
+        let attempts = Counter()
+        let handler = SuffixDNSRequestHandler(
+            suffixes: ["example.com"],
+            exchange: makeExchange(
+                name: "api.example.com",
+                address: [198, 51, 100, 8],
+                ttl: 60
+            ),
+            installRoute: { _, _ in
+                let attempt = await attempts.incrementAndGet()
+                return attempt == 1 ? .owned : .conflict
+            },
+            removeRoute: { _ in true }
+        )
+        let query = makeQuery(name: "api.example.com")
+
+        let first = await handler.handle(query)
+        let second = await handler.handle(query)
+
+        XCTAssertEqual(first[3] & 0x0F, 0)
+        XCTAssertEqual(second[3] & 0x0F, 2)
+        let attemptCount = await attempts.value()
+        XCTAssertEqual(attemptCount, 2)
+    }
+
     func testMatchingSuffixAAAAQueryReturnsNoDataWithoutRouting() async {
         let attempts = Counter()
         let handler = SuffixDNSRequestHandler(
@@ -392,7 +418,7 @@ final class SuffixDNSProxyTests: XCTestCase {
         XCTAssertEqual(registrations, ["edge.example.net"])
     }
 
-    func testSuccessfulRouteIsDeduplicatedForItsTTLLease() async {
+    func testSuccessfulRouteIsRevalidatedForEachAnswer() async {
         let attempts = Counter()
         let handler = SuffixDNSRequestHandler(
             suffixes: ["example.com"],
@@ -413,7 +439,7 @@ final class SuffixDNSProxyTests: XCTestCase {
         _ = await handler.handle(query)
 
         let attemptCount = await attempts.value()
-        XCTAssertEqual(attemptCount, 1)
+        XCTAssertEqual(attemptCount, 2)
     }
 
     func testExpiredLeaseSweepRemovesOwnedRoute() async {
@@ -745,6 +771,11 @@ private actor Counter {
 
     func increment() {
         count += 1
+    }
+
+    func incrementAndGet() -> Int {
+        count += 1
+        return count
     }
 
     func value() -> Int {
