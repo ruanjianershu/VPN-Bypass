@@ -6,12 +6,15 @@ final class OpenConnectIPCTests: XCTestCase {
     private let pin = "pin-sha256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
 
     func testStartRequestRoundTripsAndCanonicalizesEndpoint() throws {
+        let profile = OpenConnectProfile(
+            serverURL: "HTTPS://VPN.Example.com:443/group",
+            username: "alice"
+        )
         let request = OpenConnectStartRequest(
-            sessionID: "session_01",
-            endpoint: "HTTPS://VPN.Example.com:443/group",
+            sessionID: "session-01",
+            endpoint: try profile.validated().url.absoluteString,
             username: "alice",
             compatibilityPreset: .ciscoSecureClient5Mac,
-            serverCertificatePin: pin,
             serverPhysicalRoutes: [
                 ManagedServerRouteSnapshot(
                     address: "198.51.100.10",
@@ -33,7 +36,6 @@ final class OpenConnectIPCTests: XCTestCase {
             endpoint: "https://vpn.example.com",
             username: "alice",
             compatibilityPreset: .ciscoSecureClient5Mac,
-            serverCertificatePin: nil,
             serverPhysicalRoutes: [.fixture]
         ).validated())
 
@@ -42,7 +44,6 @@ final class OpenConnectIPCTests: XCTestCase {
             endpoint: "https://vpn.example.com/%0A",
             username: "alice",
             compatibilityPreset: .ciscoSecureClient5Mac,
-            serverCertificatePin: nil,
             serverPhysicalRoutes: [.fixture]
         ).validated())
     }
@@ -54,7 +55,6 @@ final class OpenConnectIPCTests: XCTestCase {
             endpoint: "https://vpn.example.com",
             username: "alice",
             compatibilityPreset: .ciscoSecureClient5Mac,
-            serverCertificatePin: nil,
             serverPhysicalRoutes: [route, route]
         )
         XCTAssertThrowsError(try duplicate.validated())
@@ -71,7 +71,6 @@ final class OpenConnectIPCTests: XCTestCase {
                 endpoint: "https://vpn.example.com",
                 username: "alice",
                 compatibilityPreset: .ciscoSecureClient5Mac,
-                serverCertificatePin: nil,
                 serverPhysicalRoutes: [unsafe]
             )
             XCTAssertThrowsError(try request.validated())
@@ -88,7 +87,6 @@ final class OpenConnectIPCTests: XCTestCase {
                 endpoint: "https://vpn.example.com",
                 username: "alice",
                 compatibilityPreset: .ciscoSecureClient5Mac,
-                serverCertificatePin: nil,
                 serverPhysicalRoutes: [unsafe]
             )
             XCTAssertThrowsError(try request.validated())
@@ -104,7 +102,6 @@ final class OpenConnectIPCTests: XCTestCase {
             endpoint: "https://vpn.example.com",
             username: "alice",
             compatibilityPreset: .ciscoSecureClient5Mac,
-            serverCertificatePin: nil,
             serverPhysicalRoutes: [.fixture]
         )
         request = OpenConnectStartRequest(
@@ -112,11 +109,58 @@ final class OpenConnectIPCTests: XCTestCase {
             endpoint: request.endpoint,
             username: String(repeating: "a", count: 256),
             compatibilityPreset: request.compatibilityPreset,
-            serverCertificatePin: request.serverCertificatePin,
             serverPhysicalRoutes: request.serverPhysicalRoutes
         )
         XCTAssertThrowsError(try request.encoded(maxBytes: 1))
         XCTAssertThrowsError(try request.encoded(maxBytes: OpenConnectIPC.maximumStartBytes + 1))
+    }
+
+    func testCredentialWireBytesRejectEmptyAndProhibitedControls() {
+        for invalid in [Data(), Data([0x61, 0x00, 0x62]), Data([0x61, 0x0A, 0x62]), Data([0x61, 0x0D, 0x62])] {
+            XCTAssertThrowsError(try OpenConnectIPC.validateCredential(invalid))
+        }
+        XCTAssertNoThrow(try OpenConnectIPC.validateCredential(Data(repeating: 0xFF, count: 4_096)))
+    }
+
+    func testValidatedProfileInitializerAndPinnedWireRoundTrip() throws {
+        let noPinRequest = OpenConnectStartRequest(
+            sessionID: "session",
+            endpoint: "https://vpn.example.com",
+            username: "alice",
+            compatibilityPreset: .ciscoSecureClient5Mac,
+            serverPhysicalRoutes: [.fixture]
+        )
+        let noPinCommand = try OpenConnectCommandPolicy.build(
+            request: noPinRequest,
+            runtimeRoot: "/Library/PrivilegedHelperTools/com.geiserx.vpnbypass.openconnect-runtime"
+        )
+        XCTAssertFalse(noPinCommand.arguments.contains { $0.hasPrefix("--servercert=") })
+
+        let profile = OpenConnectProfile(
+            serverURL: "https://vpn.example.com",
+            username: "alice",
+            serverCertificatePin: pin,
+            confirmedServerCertificatePin: pin
+        )
+        let trustedProfile = try profile.validated()
+        let trusted = OpenConnectStartRequest(
+            sessionID: "session",
+            validatedProfile: trustedProfile,
+            serverPhysicalRoutes: [.fixture]
+        )
+        let command = try OpenConnectCommandPolicy.build(
+            request: trusted,
+            runtimeRoot: "/Library/PrivilegedHelperTools/com.geiserx.vpnbypass.openconnect-runtime"
+        )
+        XCTAssertTrue(command.arguments.contains("--servercert=\(pin)"))
+
+        let wire = try trusted.encoded()
+        let decoded = try OpenConnectStartRequest.decode(wire)
+        XCTAssertEqual(decoded.serverCertificatePin, pin)
+        XCTAssertNoThrow(try OpenConnectCommandPolicy.build(
+            request: decoded,
+            runtimeRoot: "/Library/PrivilegedHelperTools/com.geiserx.vpnbypass.openconnect-runtime"
+        ))
     }
 
     func testStatusRequiresFailureOnlyInFailedPhaseAndValidTunnelData() throws {

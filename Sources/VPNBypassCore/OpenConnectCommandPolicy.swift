@@ -16,6 +16,13 @@ enum OpenConnectCommandPolicy {
     static let sessionDirectory = "/var/run/vpn-bypass-openconnect"
     static let fixedPATH = "/usr/bin:/bin:/usr/sbin:/sbin"
 
+    /// Builds only from the validated/canonical request fields.  The managed
+    /// app should obtain requests through
+    /// `OpenConnectStartRequest(validatedProfile:serverPhysicalRoutes:)`; the
+    /// helper's authenticated caller boundary is added by the process-service
+    /// layer, not by accepting arbitrary command-line input here.  A pinned
+    /// request decoded from wire is therefore only valid at this boundary
+    /// after Task 8 caller authentication has succeeded.
     static func build(
         request: OpenConnectStartRequest,
         runtimeRoot: String
@@ -68,8 +75,7 @@ enum OpenConnectCommandPolicy {
     private static func validatedRuntimeRoot(_ value: String) throws -> URL {
         guard !value.isEmpty,
               value.utf8.first == 47,
-              value.rangeOfCharacter(from: CharacterSet(charactersIn: "\0\r\n")) == nil,
-              value.unicodeScalars.allSatisfy({ $0.value != 0 }) else {
+              value.rangeOfCharacter(from: .controlCharacters) == nil else {
             throw OpenConnectCommandPolicyError.invalidRuntimeRoot
         }
 

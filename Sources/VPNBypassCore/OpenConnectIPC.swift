@@ -32,6 +32,9 @@ enum OpenConnectIPC {
     static func validateCredential(_ data: Data) throws -> Data {
         guard !data.isEmpty else { throw OpenConnectIPCError.invalidCredential }
         try checkedData(data, limit: maximumCredentialBytes)
+        guard !data.contains(where: { $0 == 0 || $0 == 10 || $0 == 13 }) else {
+            throw OpenConnectIPCError.invalidCredential
+        }
         // Credentials are deliberately treated as opaque bytes.  In
         // particular, do not turn them into a String just to validate them.
         return data
@@ -43,6 +46,7 @@ enum OpenConnectIPCError: Error, Equatable, Sendable {
     case payloadTooLarge(limit: Int, actual: Int)
     case invalidField(String)
     case invalidCredential
+    case unconfirmedCertificatePin
     case malformedPayload
 }
 
@@ -57,7 +61,7 @@ private enum OpenConnectIPCValidation {
         guard value.utf8.count >= 1, value.utf8.count <= maximumBytes,
               value.unicodeScalars.allSatisfy({
                   switch $0.value {
-                  case 48...57, 65...90, 95, 97...122: return true
+                  case 45, 48...57, 65...90, 95, 97...122: return true
                   default: return false
                   }
               }) else {
@@ -230,8 +234,25 @@ struct OpenConnectStartRequest: Codable, Equatable, Sendable {
         endpoint: String,
         username: String,
         compatibilityPreset: OpenConnectCompatibilityPreset,
-        serverCertificatePin: String? = nil,
         serverPhysicalRoutes: [ManagedServerRouteSnapshot] = []
+    ) {
+        self.init(
+            sessionID: sessionID,
+            endpoint: endpoint,
+            username: username,
+            compatibilityPreset: compatibilityPreset,
+            serverCertificatePin: nil,
+            serverPhysicalRoutes: serverPhysicalRoutes
+        )
+    }
+
+    private init(
+        sessionID: String,
+        endpoint: String,
+        username: String,
+        compatibilityPreset: OpenConnectCompatibilityPreset,
+        serverCertificatePin: String?,
+        serverPhysicalRoutes: [ManagedServerRouteSnapshot]
     ) {
         self.sessionID = sessionID
         self.endpoint = endpoint
@@ -239,6 +260,44 @@ struct OpenConnectStartRequest: Codable, Equatable, Sendable {
         self.compatibilityPreset = compatibilityPreset
         self.serverCertificatePin = serverCertificatePin
         self.serverPhysicalRoutes = serverPhysicalRoutes
+    }
+
+    init(
+        sessionID: String,
+        validatedProfile: ValidatedOpenConnectProfile,
+        serverPhysicalRoutes: [ManagedServerRouteSnapshot] = []
+    ) {
+        self.init(
+            sessionID: sessionID,
+            endpoint: validatedProfile.url.absoluteString,
+            username: validatedProfile.username,
+            compatibilityPreset: validatedProfile.compatibilityPreset,
+            serverCertificatePin: validatedProfile.serverCertificatePin,
+            serverPhysicalRoutes: serverPhysicalRoutes
+        )
+    }
+
+    init(
+        validatedProfile: ValidatedOpenConnectProfile,
+        sessionID: String,
+        serverPhysicalRoutes: [ManagedServerRouteSnapshot] = []
+    ) {
+        self.init(
+            sessionID: sessionID,
+            validatedProfile: validatedProfile,
+            serverPhysicalRoutes: serverPhysicalRoutes
+        )
+    }
+
+    init(
+        validatedProfile: ValidatedOpenConnectProfile,
+        serverPhysicalRoutes: [ManagedServerRouteSnapshot] = []
+    ) {
+        self.init(
+            sessionID: validatedProfile.id.uuidString,
+            validatedProfile: validatedProfile,
+            serverPhysicalRoutes: serverPhysicalRoutes
+        )
     }
 
     func validated() throws -> Self {
@@ -306,6 +365,15 @@ struct OpenConnectStartRequest: Codable, Equatable, Sendable {
         try container.encode(value.compatibilityPreset, forKey: .compatibilityPreset)
         try container.encodeIfPresent(value.serverCertificatePin, forKey: .serverCertificatePin)
         try container.encode(value.serverPhysicalRoutes, forKey: .serverPhysicalRoutes)
+    }
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.sessionID == rhs.sessionID &&
+            lhs.endpoint == rhs.endpoint &&
+            lhs.username == rhs.username &&
+            lhs.compatibilityPreset == rhs.compatibilityPreset &&
+            lhs.serverCertificatePin == rhs.serverCertificatePin &&
+            lhs.serverPhysicalRoutes == rhs.serverPhysicalRoutes
     }
 }
 

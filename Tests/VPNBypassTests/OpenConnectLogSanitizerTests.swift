@@ -28,6 +28,69 @@ final class OpenConnectLogSanitizerTests: XCTestCase {
         XCTAssertTrue(output.contains("ordinary sentence user value"))
     }
 
+    func testSensitiveFieldRedactionNeverCopiesFollowingLineData() {
+        let input = "password=secret user=alice token=abc useragent=KeepMe tokenizer=KeepToo\n"
+        let output = OpenConnectLogSanitizer.redact(input, secrets: [])
+        XCTAssertEqual(output, "password=[REDACTED]\n")
+
+        let headers = OpenConnectLogSanitizer.redact(
+            "Authorization: Bearer abc Cookie: webvpn=xyz ordinary=keep\n",
+            secrets: []
+        )
+        XCTAssertFalse(headers.contains("Bearer abc"))
+        XCTAssertFalse(headers.contains("webvpn=xyz"))
+        XCTAssertTrue(headers.hasSuffix("[REDACTED]\n"))
+
+        let authTokenHeader = OpenConnectLogSanitizer.redact(
+            "X-Auth-Token: secret ordinary=keep\n",
+            secrets: []
+        )
+        XCTAssertFalse(authTokenHeader.contains("secret"))
+        let csrfTokenHeader = OpenConnectLogSanitizer.redact(
+            "ordinary=keep X-CSRF-Token=csrf ordinary2=keep\n",
+            secrets: []
+        )
+        XCTAssertFalse(csrfTokenHeader.contains("csrf"))
+    }
+
+    func testGenericCredentialsWithSpacesAreRedactedThroughLineEnd() {
+        for input in [
+            "password=foo bar secret\n",
+            "passwd:foo bar secret\n",
+            "username=alice example secret\n",
+            "user=alice example secret\n",
+            "token=abc def secret\n"
+        ] {
+            let output = OpenConnectLogSanitizer.redact(input, secrets: [])
+            let field = input.split(whereSeparator: { $0 == "=" || $0 == ":" }).first!
+            let separator = input.contains("=") ? "=" : ":"
+            XCTAssertEqual(output, "\(field)\(separator)[REDACTED]\n")
+            XCTAssertFalse(output.contains("secret"))
+        }
+    }
+
+    func testTokenBearingHeaderVariantsAreRedacted() {
+        for input in [
+            "X-Token: abc\n",
+            "Auth-Token=abc\n",
+            "Proxy-Authorization: Bearer abc\n",
+            "X-API-Token: abc\n",
+            "X-ID-Token: abc\n"
+        ] {
+            let output = OpenConnectLogSanitizer.redact(input, secrets: [])
+            XCTAssertFalse(output.contains("abc"), "leaked token in \(output)")
+            XCTAssertTrue(output.hasSuffix("[REDACTED]\n"))
+        }
+    }
+
+    func testStreamingLineBufferIsBoundedWhenNoNewlineArrives() {
+        var sanitizer = OpenConnectLogSanitizer(secrets: [Data("secret".utf8)])
+        let retained = sanitizer.consume(Data(repeating: 0x78, count: 8 * 1024 * 1024))
+        XCTAssertTrue(retained.isEmpty)
+        let completed = sanitizer.consume(Data("secret\n".utf8))
+        XCTAssertEqual(completed, "[TRUNCATED]\n")
+    }
+
     func testExactSecretsSupportOverlapsAndNonUTF8() {
         let output = OpenConnectLogSanitizer.redact(
             Data([0xFF, 0xFE, 0x61, 0x62, 0x63, 0x61, 0x62, 0x63]),

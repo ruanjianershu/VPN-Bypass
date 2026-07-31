@@ -10,7 +10,8 @@ struct OpenConnectLogSanitizer: Sendable {
     static let truncationMarker = Data("[TRUNCATED]".utf8)
 
     private var secrets: [Data]
-    private var pending = Data()
+    private var pendingLine = Data()
+    private var pendingOverflowed = false
     private var retainedLines: [Data] = []
     private var retainedBytes = 0
 
@@ -23,12 +24,30 @@ struct OpenConnectLogSanitizer: Sendable {
     }
 
     mutating func consume(_ data: Data) -> String {
-        pending.append(data)
-        while let newlineIndex = pending.firstIndex(of: 0x0A) {
-            let end = pending.index(after: newlineIndex)
-            let rawLine = Data(pending[..<end])
-            pending.removeSubrange(..<end)
-            appendSanitizedLine(Self.sanitizeLine(rawLine, secrets: secrets))
+        // Consume a byte at a time so an attacker cannot grow an unterminated
+        // line without bound.  Once a line exceeds 4 KiB, retain only the
+        // overflow bit until its newline arrives.
+        for byte in data {
+            if byte == 0x0A {
+                if pendingOverflowed {
+                    var marker = Self.truncationMarker
+                    marker.append(0x0A)
+                    appendSanitizedLine(marker)
+                } else {
+                    var line = pendingLine
+                    line.append(byte)
+                    appendSanitizedLine(Self.sanitizeLine(line, secrets: secrets))
+                }
+                pendingLine.removeAll(keepingCapacity: true)
+                pendingOverflowed = false
+            } else if !pendingOverflowed {
+                if pendingLine.count < Self.maximumLineBytes {
+                    pendingLine.append(byte)
+                } else {
+                    pendingLine.removeAll(keepingCapacity: true)
+                    pendingOverflowed = true
+                }
+            }
         }
         return diagnosticTail
     }
@@ -38,9 +57,14 @@ struct OpenConnectLogSanitizer: Sendable {
     }
 
     mutating func finish() -> String {
-        guard !pending.isEmpty else { return diagnosticTail }
-        appendSanitizedLine(Self.sanitizeLine(pending, secrets: secrets))
-        pending.removeAll(keepingCapacity: false)
+        guard pendingOverflowed || !pendingLine.isEmpty else { return diagnosticTail }
+        if pendingOverflowed {
+            appendSanitizedLine(Self.truncationMarker)
+        } else {
+            appendSanitizedLine(Self.sanitizeLine(pendingLine, secrets: secrets))
+        }
+        pendingLine.removeAll(keepingCapacity: false)
+        pendingOverflowed = false
         return diagnosticTail
     }
 
@@ -109,13 +133,24 @@ struct OpenConnectLogSanitizer: Sendable {
         (Array("x-cstp-cookie".utf8), true),
         (Array("set-cookie".utf8), true),
         (Array("authorization".utf8), true),
-        (Array("password".utf8), false),
-        (Array("passwd".utf8), false),
-        (Array("username".utf8), false),
+        (Array("x-auth-token".utf8), true),
+        (Array("x-csrf-token".utf8), true),
+        (Array("x-access-token".utf8), true),
+        (Array("access-token".utf8), true),
+        (Array("refresh-token".utf8), true),
+        (Array("x-token".utf8), true),
+        (Array("auth-token".utf8), true),
+        (Array("proxy-authorization".utf8), true),
+        (Array("x-api-token".utf8), true),
+        (Array("x-id-token".utf8), true),
+        (Array("id-token".utf8), true),
+        (Array("password".utf8), true),
+        (Array("passwd".utf8), true),
+        (Array("username".utf8), true),
         (Array("cookie".utf8), true),
         (Array("webvpn".utf8), true),
-        (Array("token".utf8), false),
-        (Array("user".utf8), false),
+        (Array("token".utf8), true),
+        (Array("user".utf8), true),
     ]
 
     private static func redactFields(_ data: Data) -> Data {
@@ -149,13 +184,22 @@ struct OpenConnectLogSanitizer: Sendable {
             }
             result.append(contentsOf: redactionMarker)
 
-            // A field's value is never copied.  For headers/cookies this is
-            // explicitly the complete remainder; for credential fields the
-            // same conservative rule prevents a secret containing separators
-            // from surviving in a diagnostic line.
-            break
+            // Sensitive values may contain spaces and separators, so every
+            // currently supported field is opaque through the end of the
+            // line.  The guarded boundary path remains conservative if a
+            // future field is explicitly declared as non-opaque.
+            guard !match.wholeValue else { break }
+            while delimiterIndex < bytes.count,
+                  !isValueBoundary(bytes[delimiterIndex]) {
+                delimiterIndex += 1
+            }
+            index = delimiterIndex
         }
         return result
+    }
+
+    private static func isValueBoundary(_ byte: UInt8) -> Bool {
+        byte == 0x20 || byte == 0x09 || byte == 0x2C || byte == 0x3B || byte == 0x26
     }
 
     private static func fieldMatch(
