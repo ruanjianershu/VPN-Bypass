@@ -53,9 +53,16 @@ $(EXPECTED_RUNTIME_SWIFT): $(OPENCONNECT_RUNTIME_MANIFEST)
 
 HELPER_SOURCES = \
 	Sources/VPNBypassCore/HelperProtocol.swift \
+	Sources/VPNBypassCore/OpenConnectProfile.swift \
+	Sources/VPNBypassCore/OpenConnectStateMachine.swift \
+	Sources/VPNBypassCore/OpenConnectIPC.swift \
+	Sources/VPNBypassCore/OpenConnectCommandPolicy.swift \
+	Sources/VPNBypassCore/OpenConnectLogSanitizer.swift \
+	Sources/VPNBypassCore/OpenConnectProcessPolicy.swift \
 	Sources/VPNBypassCore/OpenConnectRuntimePolicy.swift \
 	Sources/VPNBypassCore/MachODependencyScanner.swift \
 	Helper/OpenConnectRuntimeInstaller.swift \
+	Helper/OpenConnectProcessService.swift \
 	Helper/HelperTool.swift \
 	Helper/main.swift \
 	$(EXPECTED_RUNTIME_SWIFT)

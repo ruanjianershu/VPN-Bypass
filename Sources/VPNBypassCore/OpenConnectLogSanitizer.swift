@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(Darwin)
+import Darwin
+#endif
 
 /// A bounded, byte-oriented sanitizer for OpenConnect diagnostics.  The byte
 /// implementation is intentional: authentication material can contain bytes
@@ -9,14 +12,15 @@ struct OpenConnectLogSanitizer: Sendable {
     static let redactionMarker = Data("[REDACTED]".utf8)
     static let truncationMarker = Data("[TRUNCATED]".utf8)
 
-    private var secrets: [Data]
+    private var secrets: SecretStore
     private var pendingLine = Data()
     private var pendingOverflowed = false
+    private var droppingDetachedLine = false
     private var retainedLines: [Data] = []
     private var retainedBytes = 0
 
     init(secrets: [Data] = []) {
-        self.secrets = Self.sortedSecrets(secrets)
+        self.secrets = SecretStore(secrets: secrets)
     }
 
     var diagnosticTail: String {
@@ -28,23 +32,29 @@ struct OpenConnectLogSanitizer: Sendable {
         // line without bound.  Once a line exceeds 4 KiB, retain only the
         // overflow bit until its newline arrives.
         for byte in data {
+            if droppingDetachedLine {
+                if byte == 0x0A {
+                    droppingDetachedLine = false
+                }
+                continue
+            }
+
             if byte == 0x0A {
                 if pendingOverflowed {
                     var marker = Self.truncationMarker
                     marker.append(0x0A)
                     appendSanitizedLine(marker)
                 } else {
-                    var line = pendingLine
-                    line.append(byte)
-                    appendSanitizedLine(Self.sanitizeLine(line, secrets: secrets))
+                    pendingLine.append(byte)
+                    appendSanitizedLine(secrets.withSecrets { Self.sanitizeLine(pendingLine, secrets: $0) })
                 }
-                pendingLine.removeAll(keepingCapacity: true)
+                clearPendingLine(keepingCapacity: true)
                 pendingOverflowed = false
             } else if !pendingOverflowed {
                 if pendingLine.count < Self.maximumLineBytes {
                     pendingLine.append(byte)
                 } else {
-                    pendingLine.removeAll(keepingCapacity: true)
+                    clearPendingLine(keepingCapacity: true)
                     pendingOverflowed = true
                 }
             }
@@ -57,31 +67,49 @@ struct OpenConnectLogSanitizer: Sendable {
     }
 
     mutating func finish() -> String {
+        if droppingDetachedLine {
+            droppingDetachedLine = false
+            clearPendingLine(keepingCapacity: false)
+            pendingOverflowed = false
+            return diagnosticTail
+        }
         guard pendingOverflowed || !pendingLine.isEmpty else { return diagnosticTail }
         if pendingOverflowed {
             appendSanitizedLine(Self.truncationMarker)
         } else {
-            appendSanitizedLine(Self.sanitizeLine(pendingLine, secrets: secrets))
+            appendSanitizedLine(secrets.withSecrets { Self.sanitizeLine(pendingLine, secrets: $0) })
         }
-        pendingLine.removeAll(keepingCapacity: false)
+        clearPendingLine(keepingCapacity: false)
         pendingOverflowed = false
         return diagnosticTail
     }
 
     mutating func updateSecrets(_ secrets: [Data]) {
-        self.secrets = Self.sortedSecrets(secrets)
+        self.secrets.replace(with: secrets)
+    }
+
+    mutating func detachSecretsAndDropPendingLine() {
+        let hadPendingLine = pendingOverflowed || !pendingLine.isEmpty
+        clearPendingLine(keepingCapacity: false)
+        pendingOverflowed = false
+        secrets.zeroize()
+        if hadPendingLine {
+            droppingDetachedLine = true
+        }
     }
 
     static func redact(_ input: String, secrets: [Data]) -> String {
-        String(decoding: sanitize(Data(input.utf8), secrets: sortedSecrets(secrets)), as: UTF8.self)
+        redact(Data(input.utf8), secrets: secrets)
     }
 
     static func redact(_ input: Data, secrets: [Data]) -> String {
-        String(decoding: sanitize(input, secrets: sortedSecrets(secrets)), as: UTF8.self)
+        String(decoding: redactData(input, secrets: secrets), as: UTF8.self)
     }
 
     static func redactData(_ input: Data, secrets: [Data]) -> Data {
-        sanitize(input, secrets: sortedSecrets(secrets))
+        var secretStore = SecretStore(secrets: secrets)
+        defer { secretStore.zeroize() }
+        return secretStore.withSecrets { sanitize(input, secrets: $0) }
     }
 
     private mutating func appendSanitizedLine(_ line: Data) {
@@ -92,7 +120,19 @@ struct OpenConnectLogSanitizer: Sendable {
         }
     }
 
-    private static func sanitize(_ input: Data, secrets: [Data]) -> Data {
+    private mutating func clearPendingLine(keepingCapacity: Bool) {
+        pendingLine.withUnsafeMutableBytes { buffer in
+            guard let baseAddress = buffer.baseAddress else { return }
+            #if canImport(Darwin)
+            _ = memset_s(baseAddress, buffer.count, 0, buffer.count)
+            #else
+            memset(baseAddress, 0, buffer.count)
+            #endif
+        }
+        pendingLine.removeAll(keepingCapacity: keepingCapacity)
+    }
+
+    private static func sanitize(_ input: Data, secrets: [[UInt8]]) -> Data {
         // Keep the static redaction path bounded just like the streaming
         // path.  Diagnostics can contain an arbitrary number of short lines;
         // appending every sanitized line to one Data value would otherwise
@@ -206,7 +246,7 @@ struct OpenConnectLogSanitizer: Sendable {
         }
     }
 
-    private static func sanitizeLine(_ lineWithNewline: Data, secrets: [Data]) -> Data {
+    private static func sanitizeLine(_ lineWithNewline: Data, secrets: [[UInt8]]) -> Data {
         let hasNewline = lineWithNewline.last == 0x0A
         let bodyEnd = hasNewline ? lineWithNewline.index(before: lineWithNewline.endIndex) : lineWithNewline.endIndex
         let body = Data(lineWithNewline[..<bodyEnd])
@@ -335,38 +375,71 @@ struct OpenConnectLogSanitizer: Sendable {
         byte >= 65 && byte <= 90 ? byte + 32 : byte
     }
 
-    private static func sortedSecrets(_ secrets: [Data]) -> [Data] {
+    private static func sortedSecrets(_ secrets: [Data]) -> [[UInt8]] {
         secrets
             .filter { !$0.isEmpty }
+            .map(Array.init)
             .sorted { lhs, rhs in
                 if lhs.count != rhs.count { return lhs.count > rhs.count }
-                return Array(lhs).lexicographicallyPrecedes(Array(rhs))
+                return lhs.lexicographicallyPrecedes(rhs)
             }
     }
 
-    private static func replaceSecrets(_ data: Data, secrets: [Data]) -> Data {
+    private static func replaceSecrets(_ data: Data, secrets: [[UInt8]]) -> Data {
         guard !secrets.isEmpty, !data.isEmpty else { return data }
         let bytes = Array(data)
         var output = Data()
         var index = 0
         while index < bytes.count {
-            var matched: Data?
+            var matchedByteCount: Int?
             for secret in secrets {
                 guard index + secret.count <= bytes.count else { continue }
                 let candidate = bytes[index..<(index + secret.count)]
                 if candidate.elementsEqual(secret) {
-                    matched = secret
+                    matchedByteCount = secret.count
                     break
                 }
             }
-            if let matched {
+            if let matchedByteCount {
                 output.append(contentsOf: redactionMarker)
-                index += matched.count
+                index += matchedByteCount
             } else {
                 output.append(bytes[index])
                 index += 1
             }
         }
         return output
+    }
+
+    private struct SecretStore: Sendable {
+        private var values: [[UInt8]]
+
+        init(secrets: [Data]) {
+            self.values = OpenConnectLogSanitizer.sortedSecrets(secrets)
+        }
+
+        func withSecrets<T>(_ body: ([[UInt8]]) -> T) -> T {
+            body(values)
+        }
+
+        mutating func replace(with secrets: [Data]) {
+            zeroize()
+            values = OpenConnectLogSanitizer.sortedSecrets(secrets)
+        }
+
+        mutating func zeroize() {
+            for index in values.indices {
+                values[index].withUnsafeMutableBufferPointer { buffer in
+                    guard let baseAddress = buffer.baseAddress else { return }
+                    #if canImport(Darwin)
+                    _ = memset_s(baseAddress, buffer.count, 0, buffer.count)
+                    #else
+                    memset(baseAddress, 0, buffer.count)
+                    #endif
+                }
+                values[index].removeAll(keepingCapacity: false)
+            }
+            values.removeAll(keepingCapacity: false)
+        }
     }
 }

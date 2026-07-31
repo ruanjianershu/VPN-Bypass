@@ -226,6 +226,34 @@ protocol HelperProtocol {
     func getOpenConnectRuntimeStatus(
         withReply reply: @escaping (Data?, String?) -> Void
     )
+
+    /// Start a helper-managed OpenConnect process from bounded JSON request
+    /// data and opaque password bytes. Only the helper may turn the request
+    /// into a command-launch capability after caller authorization.
+    func startOpenConnect(
+        requestData: Data,
+        passwordData: Data,
+        withReply reply: @escaping (Data?, String?) -> Void
+    )
+
+    /// Extend the app-owned lease for a managed OpenConnect session.
+    func renewOpenConnectLease(
+        requestData: Data,
+        withReply reply: @escaping (Bool, String?) -> Void
+    )
+
+    /// Return bounded, sanitized managed OpenConnect session status. A nil
+    /// request means "current session if any".
+    func getOpenConnectStatus(
+        requestData: Data?,
+        withReply reply: @escaping (Data?, String?) -> Void
+    )
+
+    /// Stop a helper-managed OpenConnect session after identity verification.
+    func stopOpenConnect(
+        requestData: Data,
+        withReply reply: @escaping (Data?, String?) -> Void
+    )
     
     /// Get the installed helper version
     /// - Parameter reply: Callback with version string
@@ -259,7 +287,9 @@ struct HelperConstants {
     // files carrying its exact marker.
     // 2.0.0: bundled OpenConnect runtime installation/status RPCs require a
     // pinned audit-token caller context.
-    static let helperVersion = "2.0.0"
+    // 2.1.0: helper-managed OpenConnect process RPCs use bounded Data-only
+    // payloads and require the same pinned audit-token caller context.
+    static let helperVersion = "2.1.0"
     static let bundleID = "com.geiserx.vpnbypass.helper"
     static let hostMarkerStart = "# VPN-BYPASS-MANAGED - START"
     static let hostMarkerEnd = "# VPN-BYPASS-MANAGED - END"
@@ -279,6 +309,47 @@ struct HelperConstants {
     /// guarantees the pin so a correctly-installed helper always has it. A missing/stale
     /// pin is recovered by reinstall (readiness gate), never accepted as identifier-only.
     static let cdhashPinPath = "/Library/PrivilegedHelperTools/com.geiserx.vpnbypass.helper.cdhash"
+}
+
+enum HelperProtocolXPCInterface {
+    static func makeInterface() -> NSXPCInterface {
+        let interface = NSXPCInterface(with: HelperProtocol.self)
+        configureOpenConnectProcessMethods(on: interface)
+        return interface
+    }
+
+    private static func configureOpenConnectProcessMethods(on interface: NSXPCInterface) {
+        let dataClasses = classSet([NSData.self])
+        let stringClasses = classSet([NSString.self])
+
+        setDataArgument(0, selector: #selector(HelperProtocol.startOpenConnect(requestData:passwordData:withReply:)), on: interface)
+        setDataArgument(1, selector: #selector(HelperProtocol.startOpenConnect(requestData:passwordData:withReply:)), on: interface)
+        setDataReply(0, selector: #selector(HelperProtocol.startOpenConnect(requestData:passwordData:withReply:)), on: interface)
+        interface.setClasses(stringClasses, for: #selector(HelperProtocol.startOpenConnect(requestData:passwordData:withReply:)), argumentIndex: 1, ofReply: true)
+
+        setDataArgument(0, selector: #selector(HelperProtocol.renewOpenConnectLease(requestData:withReply:)), on: interface)
+        interface.setClasses(stringClasses, for: #selector(HelperProtocol.renewOpenConnectLease(requestData:withReply:)), argumentIndex: 1, ofReply: true)
+
+        interface.setClasses(dataClasses, for: #selector(HelperProtocol.getOpenConnectStatus(requestData:withReply:)), argumentIndex: 0, ofReply: false)
+        setDataReply(0, selector: #selector(HelperProtocol.getOpenConnectStatus(requestData:withReply:)), on: interface)
+        interface.setClasses(stringClasses, for: #selector(HelperProtocol.getOpenConnectStatus(requestData:withReply:)), argumentIndex: 1, ofReply: true)
+
+        setDataArgument(0, selector: #selector(HelperProtocol.stopOpenConnect(requestData:withReply:)), on: interface)
+        setDataReply(0, selector: #selector(HelperProtocol.stopOpenConnect(requestData:withReply:)), on: interface)
+        interface.setClasses(stringClasses, for: #selector(HelperProtocol.stopOpenConnect(requestData:withReply:)), argumentIndex: 1, ofReply: true)
+    }
+
+    private static func setDataArgument(_ index: Int, selector: Selector, on interface: NSXPCInterface) {
+        interface.setClasses(classSet([NSData.self]), for: selector, argumentIndex: index, ofReply: false)
+    }
+
+    private static func setDataReply(_ index: Int, selector: Selector, on interface: NSXPCInterface) {
+        interface.setClasses(classSet([NSData.self]), for: selector, argumentIndex: index, ofReply: true)
+    }
+
+    private static func classSet(_ classes: [AnyClass]) -> Set<AnyHashable> {
+        NSSet(array: classes) as! Set<AnyHashable>
+    }
 }
 
 enum ResolverFilePolicy {

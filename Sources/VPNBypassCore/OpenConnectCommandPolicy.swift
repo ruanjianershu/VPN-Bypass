@@ -16,6 +16,10 @@ enum OpenConnectCommandPolicy {
     static let sessionDirectory = "/var/run/vpn-bypass-openconnect"
     static let fixedPATH = "/usr/bin:/bin:/usr/sbin:/sbin"
 
+    static func sessionDirectoryPath(for sessionID: String) -> String {
+        sessionDirectory + "/" + sessionID
+    }
+
     /// Builds only from an explicit authenticated/trusted request capability.
     /// Decoding `OpenConnectStartRequest` from IPC never grants this
     /// capability.  The app obtains it from the validated-profile initializer;
@@ -35,6 +39,7 @@ enum OpenConnectCommandPolicy {
         let caFile = root.appendingPathComponent("etc/ca-bundle.pem")
         let script = root.appendingPathComponent("libexec/vpn-bypass-vpnc-adapter")
         let executable = root.appendingPathComponent("bin/openconnect")
+        let sessionPath = sessionDirectoryPath(for: validatedRequest.sessionID)
 
         var arguments = [
             "--protocol=anyconnect",
@@ -59,14 +64,15 @@ enum OpenConnectCommandPolicy {
             "HOME": "/var/empty",
             "LC_ALL": "C",
             "LANG": "C",
-            "VPNBYPASS_SESSION_DIR": sessionDirectory,
+            "VPNBYPASS_SESSION_ID": validatedRequest.sessionID,
+            "VPNBYPASS_SESSION_DIR": sessionPath,
             "SSL_CERT_FILE": caFile.path,
         ]
         return OpenConnectCommand(
             executable: executable,
             arguments: arguments,
             environment: environment,
-            workingDirectory: URL(fileURLWithPath: sessionDirectory, isDirectory: true)
+            workingDirectory: URL(fileURLWithPath: sessionPath, isDirectory: true)
         )
     }
 

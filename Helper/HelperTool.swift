@@ -15,7 +15,7 @@ class HelperToolDelegate: NSObject, NSXPCListenerDelegate {
             return false
         }
 
-        newConnection.exportedInterface = NSXPCInterface(with: HelperProtocol.self)
+        newConnection.exportedInterface = HelperProtocolXPCInterface.makeInterface()
         newConnection.exportedObject = HelperTool(context: callerContext)
 
         newConnection.invalidationHandler = {
@@ -627,8 +627,133 @@ class HelperTool: NSObject, HelperProtocol {
         reply(data, nil)
     }
 
+    func startOpenConnect(
+        requestData: Data,
+        passwordData: Data,
+        withReply reply: @escaping (Data?, String?) -> Void
+    ) {
+        guard canPerformSensitiveOpenConnectOperation else {
+            reply(nil, "Unauthorized OpenConnect process operation")
+            return
+        }
+        let request: OpenConnectStartRequest
+        let password: Data
+        do {
+            request = try OpenConnectStartRequest.decode(requestData)
+            password = try OpenConnectIPC.validateCredential(passwordData)
+        } catch {
+            reply(nil, "Invalid OpenConnect start request")
+            return
+        }
+
+        Task {
+            let result = await OpenConnectProcessService.shared.start(
+                request: request,
+                password: password
+            )
+            switch result {
+            case .success(let status):
+                replyEncodedStatus(status, reply: reply)
+            case .failure(let failure):
+                replyEncodedStatus(
+                    ManagedOpenConnectStatus(
+                        sessionID: request.sessionID,
+                        phase: .failed,
+                        sanitizedMessage: "OpenConnect start failed",
+                        failure: failure
+                    ),
+                    reply: reply
+                )
+            }
+        }
+    }
+
+    func renewOpenConnectLease(
+        requestData: Data,
+        withReply reply: @escaping (Bool, String?) -> Void
+    ) {
+        guard canPerformSensitiveOpenConnectOperation else {
+            reply(false, "Unauthorized OpenConnect process operation")
+            return
+        }
+        let request: OpenConnectLeaseRequest
+        do {
+            request = try OpenConnectLeaseRequest.decode(requestData)
+        } catch {
+            reply(false, "Invalid OpenConnect lease request")
+            return
+        }
+
+        Task {
+            let renewed = await OpenConnectProcessService.shared.renewLease(request)
+            reply(renewed, renewed ? nil : "OpenConnect lease rejected")
+        }
+    }
+
+    func getOpenConnectStatus(
+        requestData: Data?,
+        withReply reply: @escaping (Data?, String?) -> Void
+    ) {
+        guard canPerformSensitiveOpenConnectOperation else {
+            reply(nil, "Unauthorized OpenConnect process operation")
+            return
+        }
+        let request: OpenConnectStatusRequest
+        do {
+            if let requestData {
+                request = try OpenConnectStatusRequest.decode(requestData)
+            } else {
+                request = OpenConnectStatusRequest()
+            }
+        } catch {
+            reply(nil, "Invalid OpenConnect status request")
+            return
+        }
+
+        Task {
+            let status = await OpenConnectProcessService.shared.status(sessionID: request.sessionID)
+            replyEncodedStatus(status, reply: reply)
+        }
+    }
+
+    func stopOpenConnect(
+        requestData: Data,
+        withReply reply: @escaping (Data?, String?) -> Void
+    ) {
+        guard canPerformSensitiveOpenConnectOperation else {
+            reply(nil, "Unauthorized OpenConnect process operation")
+            return
+        }
+        let request: OpenConnectStopRequest
+        do {
+            request = try OpenConnectStopRequest.decode(requestData)
+        } catch {
+            reply(nil, "Invalid OpenConnect stop request")
+            return
+        }
+
+        Task {
+            let status = await OpenConnectProcessService.shared.stop(
+                sessionID: request.sessionID,
+                reason: request.reason
+            )
+            replyEncodedStatus(status, reply: reply)
+        }
+    }
+
     func getVersion(withReply reply: @escaping (String) -> Void) {
         reply(HelperConstants.helperVersion)
+    }
+
+    private func replyEncodedStatus(
+        _ status: ManagedOpenConnectStatus,
+        reply: @escaping (Data?, String?) -> Void
+    ) {
+        do {
+            reply(try status.encoded(), nil)
+        } catch {
+            reply(nil, "OpenConnect status unavailable")
+        }
     }
 
     private var canPerformSensitiveOpenConnectOperation: Bool {

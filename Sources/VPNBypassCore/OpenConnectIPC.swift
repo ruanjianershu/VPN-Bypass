@@ -173,8 +173,10 @@ private enum OpenConnectIPCValidation {
 
     static func statusMessage(_ value: String?) throws {
         guard let value else { return }
+        var disallowedControls = CharacterSet.controlCharacters
+        disallowedControls.remove(charactersIn: "\n")
         guard value.utf8.count <= 4_096,
-              value.rangeOfCharacter(from: controls) == nil else {
+              value.rangeOfCharacter(from: disallowedControls) == nil else {
             throw OpenConnectIPCError.invalidField("sanitizedMessage")
         }
     }
@@ -522,6 +524,48 @@ struct ManagedOpenConnectStatus: Codable, Equatable, Sendable {
         try container.encodeIfPresent(tunnelAddress, forKey: .tunnelAddress)
         try container.encodeIfPresent(sanitizedMessage, forKey: .sanitizedMessage)
         try container.encodeIfPresent(failure, forKey: .failure)
+    }
+}
+
+struct OpenConnectStatusRequest: Codable, Equatable, Sendable {
+    private enum CodingKeys: String, CodingKey {
+        case sessionID
+    }
+    let sessionID: String?
+
+    init(sessionID: String? = nil) {
+        self.sessionID = sessionID
+    }
+
+    func validated() throws -> Self {
+        try OpenConnectIPCValidation.optionalSessionID(sessionID)
+        return self
+    }
+
+    func encoded(maxBytes: Int? = nil) throws -> Data {
+        let bound = try OpenConnectIPC.checkedLimit(maxBytes, fixed: OpenConnectIPC.maximumLeaseStopBytes)
+        let value = try validated()
+        let data = try JSONEncoder().encode(value)
+        try OpenConnectIPC.checkedData(data, limit: bound)
+        return data
+    }
+
+    static func decode(_ data: Data, maxBytes: Int? = nil) throws -> Self {
+        let bound = try OpenConnectIPC.checkedLimit(maxBytes, fixed: OpenConnectIPC.maximumLeaseStopBytes)
+        try OpenConnectIPC.checkedData(data, limit: bound)
+        return try JSONDecoder().decode(Self.self, from: data).validated()
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(sessionID: try container.decodeIfPresent(String.self, forKey: .sessionID))
+        _ = try validated()
+    }
+
+    func encode(to encoder: Encoder) throws {
+        _ = try validated()
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encodeIfPresent(sessionID, forKey: .sessionID)
     }
 }
 

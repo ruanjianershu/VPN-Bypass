@@ -207,7 +207,7 @@ final class HelperManager: ObservableObject {
         }
 
         let connection = NSXPCConnection(machServiceName: kHelperToolMachServiceName, options: .privileged)
-        connection.remoteObjectInterface = NSXPCInterface(with: HelperProtocol.self)
+        connection.remoteObjectInterface = HelperProtocolXPCInterface.makeInterface()
 
         connection.invalidationHandler = { [weak self] in
             Task { @MainActor in

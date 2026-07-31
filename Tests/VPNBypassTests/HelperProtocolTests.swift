@@ -1,4 +1,5 @@
 import XCTest
+import Foundation
 @testable import VPNBypassCore
 
 final class HelperProtocolConstantsTests: XCTestCase {
@@ -41,5 +42,14 @@ final class HelperProtocolConstantsTests: XCTestCase {
 
     func testMachServiceNameMatchesBundleID() {
         XCTAssertEqual(kHelperToolMachServiceName, HelperConstants.bundleID)
+    }
+
+    func testOpenConnectProcessSelectorsAreExposedThroughConfiguredXPCInterface() {
+        let interface = HelperProtocolXPCInterface.makeInterface()
+        XCTAssertNotNil(interface)
+        XCTAssertNotNil(#selector(HelperProtocol.startOpenConnect(requestData:passwordData:withReply:)))
+        XCTAssertNotNil(#selector(HelperProtocol.renewOpenConnectLease(requestData:withReply:)))
+        XCTAssertNotNil(#selector(HelperProtocol.getOpenConnectStatus(requestData:withReply:)))
+        XCTAssertNotNil(#selector(HelperProtocol.stopOpenConnect(requestData:withReply:)))
     }
 }

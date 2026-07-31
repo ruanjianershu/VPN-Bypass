@@ -203,9 +203,45 @@ final class OpenConnectIPCTests: XCTestCase {
         XCTAssertThrowsError(try invalid.validated())
     }
 
+    func testStatusAllowsMultilineSanitizedDiagnosticsButRejectsOtherControls() throws {
+        let multiline = ManagedOpenConnectStatus(
+            sessionID: "session",
+            phase: .cstpConnected,
+            pid: 123,
+            tunnelAddress: "172.16.40.2",
+            sanitizedMessage: "Connected to HTTPS\nCSTP connected\nConfigured as 172.16.40.2",
+            failure: nil
+        )
+        XCTAssertEqual(try ManagedOpenConnectStatus.decode(try multiline.encoded()), multiline)
+
+        let tabbed = ManagedOpenConnectStatus(
+            sessionID: "session",
+            phase: .cstpConnected,
+            pid: 123,
+            tunnelAddress: nil,
+            sanitizedMessage: "bad\tmessage",
+            failure: nil
+        )
+        XCTAssertThrowsError(try tabbed.validated())
+
+        let c1Control = ManagedOpenConnectStatus(
+            sessionID: "session",
+            phase: .cstpConnected,
+            pid: 123,
+            tunnelAddress: nil,
+            sanitizedMessage: "bad\u{0085}message",
+            failure: nil
+        )
+        XCTAssertThrowsError(try c1Control.validated())
+    }
+
     func testLeaseAndStopRequestsUseBoundedValidatedWirePayloads() throws {
         let lease = OpenConnectLeaseRequest(sessionID: "session", generation: 1)
         XCTAssertEqual(try OpenConnectLeaseRequest.decode(try lease.encoded()), lease)
+
+        let status = OpenConnectStatusRequest(sessionID: "session")
+        XCTAssertEqual(try OpenConnectStatusRequest.decode(try status.encoded()), status)
+        XCTAssertThrowsError(try OpenConnectStatusRequest(sessionID: "").validated())
 
         let stop = OpenConnectStopRequest(sessionID: "session", reason: .helperRecovery)
         XCTAssertEqual(try OpenConnectStopRequest.decode(try stop.encoded()), stop)

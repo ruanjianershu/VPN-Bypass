@@ -22,9 +22,9 @@ final class HelperVersionDriftTests: XCTestCase {
         let plist = try PropertyListSerialization.propertyList(from: data, options: [], format: nil)
         let dict = try XCTUnwrap(plist as? [String: Any], "Helper/Info.plist is not a dictionary")
 
-        XCTAssertEqual(HelperConstants.helperVersion, "2.0.0")
-        XCTAssertEqual(dict["CFBundleShortVersionString"] as? String, "2.0.0")
-        XCTAssertEqual(dict["CFBundleVersion"] as? String, "9")
+        XCTAssertEqual(HelperConstants.helperVersion, "2.1.0")
+        XCTAssertEqual(dict["CFBundleShortVersionString"] as? String, "2.1.0")
+        XCTAssertEqual(dict["CFBundleVersion"] as? String, "10")
     }
 
     func testHelperConstantMatchesHelperInfoPlist() throws {

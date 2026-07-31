@@ -18,7 +18,7 @@ final class OpenConnectCommandPolicyTests: XCTestCase {
         )
         XCTAssertEqual(
             command.workingDirectory.path,
-            OpenConnectCommandPolicy.sessionDirectory
+            OpenConnectCommandPolicy.sessionDirectoryPath(for: "session")
         )
         XCTAssertTrue(command.arguments.contains("--passwd-on-stdin"))
         XCTAssertTrue(command.arguments.contains("--non-inter"))
@@ -28,7 +28,12 @@ final class OpenConnectCommandPolicyTests: XCTestCase {
         XCTAssertEqual(command.environment["HOME"], "/var/empty")
         XCTAssertEqual(command.environment["LC_ALL"], "C")
         XCTAssertEqual(command.environment["LANG"], "C")
-        XCTAssertEqual(command.environment["VPNBYPASS_SESSION_DIR"], OpenConnectCommandPolicy.sessionDirectory)
+        XCTAssertEqual(command.environment["VPNBYPASS_SESSION_ID"], "session")
+        XCTAssertEqual(
+            command.environment["VPNBYPASS_SESSION_DIR"],
+            OpenConnectCommandPolicy.sessionDirectoryPath(for: "session")
+        )
+        XCTAssertTrue(command.workingDirectory.path.hasPrefix(OpenConnectCommandPolicy.sessionDirectory + "/"))
         XCTAssertEqual(command.environment["SSL_CERT_FILE"], runtimeRoot + "/etc/ca-bundle.pem")
     }
 
