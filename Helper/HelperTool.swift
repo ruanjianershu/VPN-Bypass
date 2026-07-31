@@ -2,19 +2,21 @@
 // Privileged helper tool implementation that runs as root.
 
 import Foundation
+import Security
 
 // MARK: - XPC Listener Delegate
 
 class HelperToolDelegate: NSObject, NSXPCListenerDelegate {
 
     func listener(_ listener: NSXPCListener, shouldAcceptNewConnection newConnection: NSXPCConnection) -> Bool {
-        // Verify the connecting process is the real VPN Bypass app (by kernel audit token — race-free).
-        guard verifyCaller(newConnection) else {
+        // Verify the connecting process is the real VPN Bypass app (by kernel audit token — race-free)
+        // and retain the result for per-method privilege decisions.
+        guard let callerContext = verifiedCallerContext(newConnection) else {
             return false
         }
 
         newConnection.exportedInterface = NSXPCInterface(with: HelperProtocol.self)
-        newConnection.exportedObject = HelperTool()
+        newConnection.exportedObject = HelperTool(context: callerContext)
 
         newConnection.invalidationHandler = {
             // Connection was invalidated
@@ -39,14 +41,22 @@ class HelperToolDelegate: NSObject, NSXPCListenerDelegate {
     /// Anti-brick: if no usable audit token is present (it always is on a live XPC connection) we
     /// fall back to the previous PID check, so a missing/removed private API can never lock out the
     /// real app. See Helper/NSXPCConnection+AuditToken.h.
-    private func verifyCaller(_ connection: NSXPCConnection) -> Bool {
+    private func verifiedCallerContext(_ connection: NSXPCConnection) -> HelperAuthPolicy.VerifiedCallerContext? {
         var token = connection.auditToken
         let tokenIsZero = withUnsafeBytes(of: token) { $0.allSatisfy { $0 == 0 } }
         if !tokenIsZero {
             let tokenData = Data(bytes: &token, count: MemoryLayout<audit_token_t>.size)
-            return verifyCallerCode(attribute: kSecGuestAttributeAudit, value: tokenData as CFData)
+            return verifyCallerCode(
+                attribute: kSecGuestAttributeAudit,
+                value: tokenData as CFData,
+                authorization: .pinnedAuditToken
+            )
         }
-        return verifyCallerCode(attribute: kSecGuestAttributePid, value: connection.processIdentifier as CFNumber)
+        return verifyCallerCode(
+            attribute: kSecGuestAttributePid,
+            value: connection.processIdentifier as CFNumber,
+            authorization: .pinnedPIDFallback
+        )
     }
 
     /// Build the caller's `SecCode` from a guest attribute (audit token or PID) and check it against
@@ -61,12 +71,16 @@ class HelperToolDelegate: NSObject, NSXPCListenerDelegate {
     /// GUARANTEES a matching pin at install time and the readiness gate self-heals a missing/stale
     /// pin by reinstalling (see HelperManager). A correctly installed helper always has a matching
     /// pin, so only forged/unauthorized callers are rejected.
-    private func verifyCallerCode(attribute: CFString, value: CFTypeRef) -> Bool {
+    private func verifyCallerCode(
+        attribute: CFString,
+        value: CFTypeRef,
+        authorization: HelperAuthPolicy.CallerAuthorization
+    ) -> HelperAuthPolicy.VerifiedCallerContext? {
         var code: SecCode?
         let attrs = [attribute: value] as CFDictionary
         guard SecCodeCopyGuestWithAttributes(nil, attrs, [], &code) == errSecSuccess,
               let callerCode = code else {
-            return false
+            return nil
         }
 
         // No valid pin ⇒ reject (fail-closed). Never fall back to identifier-only.
@@ -74,16 +88,69 @@ class HelperToolDelegate: NSObject, NSXPCListenerDelegate {
             pinnedCDHash: Self.readPinnedCDHash(),
             appSigningIdentifier: HelperConstants.appSigningIdentifier
         ) else {
-            return false
+            return nil
         }
 
         var requirement: SecRequirement?
         guard SecRequirementCreateWithString(requirementString as CFString, [], &requirement) == errSecSuccess,
               let req = requirement else {
-            return false
+            return nil
         }
 
-        return SecCodeCheckValidity(callerCode, [], req) == errSecSuccess
+        guard SecCodeCheckValidity(callerCode, [], req) == errSecSuccess,
+              let identity = signingIdentity(for: callerCode) else {
+            return nil
+        }
+
+        var staticCode: SecStaticCode?
+        let appBundleURL: URL?
+        if SecCodeCopyStaticCode(callerCode, [], &staticCode) == errSecSuccess,
+           let staticCode {
+            var pathRef: CFURL?
+            if SecCodeCopyPath(staticCode, [], &pathRef) == errSecSuccess,
+               let pathRef {
+                appBundleURL = containingAppBundle(URL(fileURLWithPath: (pathRef as URL).path))
+            } else {
+                appBundleURL = nil
+            }
+        } else {
+            appBundleURL = nil
+        }
+
+        return HelperAuthPolicy.VerifiedCallerContext(
+            authorization: authorization,
+            signingIdentifier: identity.identifier,
+            cdhash: identity.cdhash,
+            appBundleURL: authorization == .pinnedAuditToken ? appBundleURL : nil
+        )
+    }
+
+    private struct SigningIdentity {
+        let identifier: String
+        let cdhash: Data
+    }
+
+    private func signingIdentity(for code: SecCode) -> SigningIdentity? {
+        var staticCode: SecStaticCode?
+        guard SecCodeCopyStaticCode(code, [], &staticCode) == errSecSuccess,
+              let staticCode else { return nil }
+        var infoRef: CFDictionary?
+        guard SecCodeCopySigningInformation(staticCode, [], &infoRef) == errSecSuccess,
+              let info = infoRef as? [String: Any],
+              let identifier = info[kSecCodeInfoIdentifier as String] as? String,
+              let cdhash = info[kSecCodeInfoUnique as String] as? Data,
+              !identifier.isEmpty,
+              !cdhash.isEmpty else { return nil }
+        return SigningIdentity(identifier: identifier, cdhash: cdhash)
+    }
+
+    private func containingAppBundle(_ executableURL: URL) -> URL? {
+        var candidate = executableURL.standardizedFileURL
+        while candidate.path != "/" {
+            if candidate.pathExtension == "app" { return candidate }
+            candidate.deleteLastPathComponent()
+        }
+        return nil
     }
 
     /// The pinned app cdhash (lowercase hex) if the root-only pin file holds a well-formed
@@ -104,6 +171,13 @@ class HelperToolDelegate: NSObject, NSXPCListenerDelegate {
 // MARK: - Helper Tool Implementation
 
 class HelperTool: NSObject, HelperProtocol {
+    private let callerContext: HelperAuthPolicy.VerifiedCallerContext
+
+    init(context: HelperAuthPolicy.VerifiedCallerContext) {
+        self.callerContext = context
+        super.init()
+    }
+
     private static let suffixRouteLock = NSLock()
     private static var suffixOwnedRoutes: [String: SuffixRouteOwner] = [:]
     
@@ -520,9 +594,50 @@ class HelperTool: NSObject, HelperProtocol {
     }
     
     // MARK: - Version
-    
+
+    func installBundledOpenConnectRuntime(withReply reply: @escaping (Bool, String?) -> Void) {
+        guard canPerformSensitiveOpenConnectOperation,
+              let appBundleURL = callerContext.appBundleURL else {
+            reply(false, "Unauthorized OpenConnect runtime operation")
+            return
+        }
+
+        do {
+            _ = try OpenConnectRuntimeInstaller().install(
+                fromAppBundle: appBundleURL,
+                sessionState: .idle
+            )
+            reply(true, nil)
+        } catch {
+            // Do not return filesystem paths, source details, or raw root errors over XPC.
+            reply(false, "OpenConnect runtime installation failed")
+        }
+    }
+
+    func getOpenConnectRuntimeStatus(withReply reply: @escaping (Data?, String?) -> Void) {
+        guard canPerformSensitiveOpenConnectOperation else {
+            reply(nil, "Unauthorized OpenConnect runtime operation")
+            return
+        }
+        let status = OpenConnectRuntimeInstaller().status()
+        guard let data = status.encodedData() else {
+            reply(nil, "OpenConnect runtime status unavailable")
+            return
+        }
+        reply(data, nil)
+    }
+
     func getVersion(withReply reply: @escaping (String) -> Void) {
         reply(HelperConstants.helperVersion)
+    }
+
+    private var canPerformSensitiveOpenConnectOperation: Bool {
+        HelperAuthPolicy.canPerformSensitiveOpenConnectOperation(
+            auditTokenPresent: callerContext.authorization == .pinnedAuditToken,
+            cdhashMatched: !callerContext.cdhash.isEmpty &&
+                callerContext.signingIdentifier == HelperConstants.appSigningIdentifier &&
+                callerContext.appBundleURL != nil
+        )
     }
     
     // MARK: - Validation

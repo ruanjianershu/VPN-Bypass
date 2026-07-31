@@ -3,6 +3,47 @@
 
 import Foundation
 
+/// Bounded status returned by the privileged OpenConnect runtime manager.
+///
+/// This deliberately contains no filesystem paths, process arguments, or raw
+/// installer errors.  The helper is a root daemon and its status payload crosses
+/// an XPC boundary, so callers only receive the information needed to decide
+/// whether the runtime is usable.
+struct OpenConnectRuntimeStatus: Codable, Equatable, Sendable {
+    enum State: String, Codable, Sendable {
+        case missing
+        case stale
+        case valid
+        case integrityFailure
+    }
+
+    static let maxEncodedBytes = 4_096
+
+    let state: State
+    let openConnectVersion: String?
+    let manifestSHA256: String?
+    let sanitizedMessage: String?
+
+    init(
+        state: State,
+        openConnectVersion: String? = nil,
+        manifestSHA256: String? = nil,
+        sanitizedMessage: String? = nil
+    ) {
+        self.state = state
+        self.openConnectVersion = openConnectVersion
+        self.manifestSHA256 = manifestSHA256
+        self.sanitizedMessage = sanitizedMessage
+    }
+
+    func encodedData() -> Data? {
+        guard let data = try? JSONEncoder().encode(self), data.count <= Self.maxEncodedBytes else {
+            return nil
+        }
+        return data
+    }
+}
+
 /// Ownership returned by the suffix-only route preparation RPC. Borrowed routes
 /// predate this DNS session and must never be deleted by suffix cleanup.
 enum SuffixRoutePreparation: Int, Equatable, Sendable {
@@ -174,6 +215,17 @@ protocol HelperProtocol {
         port: Int,
         withReply reply: @escaping (Bool, String?) -> Void
     )
+
+    /// Install the runtime embedded in the already-authenticated caller's
+    /// application bundle. The caller never supplies a filesystem path.
+    func installBundledOpenConnectRuntime(
+        withReply reply: @escaping (Bool, String?) -> Void
+    )
+
+    /// Return only a bounded, sanitized runtime status payload.
+    func getOpenConnectRuntimeStatus(
+        withReply reply: @escaping (Data?, String?) -> Void
+    )
     
     /// Get the installed helper version
     /// - Parameter reply: Callback with version string
@@ -205,7 +257,9 @@ struct HelperConstants {
     // 1.9.0: helper owns scoped /etc/resolver files for suffix-direct DNS,
     // validates every suffix again at the privilege boundary, and removes only
     // files carrying its exact marker.
-    static let helperVersion = "1.11.0"
+    // 2.0.0: bundled OpenConnect runtime installation/status RPCs require a
+    // pinned audit-token caller context.
+    static let helperVersion = "2.0.0"
     static let bundleID = "com.geiserx.vpnbypass.helper"
     static let hostMarkerStart = "# VPN-BYPASS-MANAGED - START"
     static let hostMarkerEnd = "# VPN-BYPASS-MANAGED - END"
@@ -286,6 +340,25 @@ enum ResolverFilePolicy {
 /// module, so the helper can enforce these decisions and the test target can exercise them
 /// without duplicating logic or touching the helper build's file list.
 enum HelperAuthPolicy {
+
+    enum CallerAuthorization: Equatable, Sendable {
+        case pinnedAuditToken
+        case pinnedPIDFallback
+    }
+
+    struct VerifiedCallerContext: Equatable, Sendable {
+        let authorization: CallerAuthorization
+        let signingIdentifier: String
+        let cdhash: Data
+        let appBundleURL: URL?
+    }
+
+    static func canPerformSensitiveOpenConnectOperation(
+        auditTokenPresent: Bool,
+        cdhashMatched: Bool
+    ) -> Bool {
+        auditTokenPresent && cdhashMatched
+    }
 
     /// The code-signing requirement the helper must enforce on an XPC caller, or `nil` when
     /// the caller MUST be rejected outright.
