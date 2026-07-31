@@ -327,6 +327,29 @@ final class OpenConnectRuntimePolicyTests: XCTestCase {
         }
     }
 
+    func testManifestAcceptsCanonicalNestedSystemDependencies() {
+        for dependency in [
+            "/usr/lib/swift/libswiftCore.dylib",
+            "/System/Library/Frameworks/Security.framework/Versions/A/Security"
+        ] {
+            var manifest = validManifest()
+            manifest.files[0] = file(
+                "bin/openconnect",
+                kind: .executable,
+                hash: String(repeating: "a", count: 64),
+                mode: 0o555,
+                dependencies: [dependency]
+            )
+            XCTAssertNoThrow(
+                try OpenConnectRuntimePolicy.validate(
+                    manifest,
+                    inspector: validInspector(for: validManifest())
+                ),
+                "rejected canonical system dependency: \(dependency)"
+            )
+        }
+    }
+
     func testManifestRejectsDylibInstallNameAndDependencyPathEscapes() {
         for escapedName in [
             "/tmp/evil.dylib",

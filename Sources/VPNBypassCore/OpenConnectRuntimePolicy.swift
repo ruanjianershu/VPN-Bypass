@@ -344,10 +344,12 @@ enum OpenConnectRuntimePolicy {
             return false
         }
 
-        // `/usr/lib/<basename>` is the only approved path under /usr.  In
+        // `/usr/lib/**` is the approved system-library subtree. In
         // particular, do not use a raw prefix check: `/usr/lib/../..` must
-        // not be treated as a system library.
-        if components.count == 4,
+        // not be treated as a system library. The canonical component walk
+        // above also rejects empty, `.` and `..` components, so nested paths
+        // such as `/usr/lib/swift/libswiftCore.dylib` are safe to accept.
+        if components.count >= 4,
            components[1] == "usr",
            components[2] == "lib" {
             return true
