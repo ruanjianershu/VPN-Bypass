@@ -1,0 +1,52 @@
+#!/bin/zsh
+set -euo pipefail
+
+repo_root="${0:A:h:h:h}"
+build_script="$repo_root/scripts/build-openconnect-runtime-native.sh"
+verify_script="$repo_root/scripts/verify-openconnect-runtime.sh"
+merge_script="$repo_root/scripts/merge-openconnect-runtime.sh"
+lockfile="$repo_root/OpenConnectRuntime/runtime-lock.json"
+
+[[ -x "$build_script" ]] || { print -u2 "missing native builder"; exit 1; }
+[[ -x "$verify_script" ]] || { print -u2 "missing verifier"; exit 1; }
+[[ -x "$merge_script" ]] || { print -u2 "missing merger"; exit 1; }
+[[ -f "$lockfile" ]] || { print -u2 "missing runtime lock"; exit 1; }
+
+rg -q 'MACOSX_DEPLOYMENT_TARGET=13\.0' "$build_script"
+rg -q 'install_name_tool' "$build_script"
+rg -q '@rpath' "$build_script"
+rg -q 'otool -L' "$verify_script"
+rg -q 'vtool -show-build' "$verify_script"
+rg -q 'lipo -create' "$merge_script"
+
+python3 - "$lockfile" <<'PY'
+import json, re, sys
+lock = json.load(open(sys.argv[1]))
+assert lock["formatVersion"] == 1
+assert lock["deploymentTarget"] == "13.0"
+items = [lock["openConnect"], lock["vpncScript"], *lock["dependencies"]]
+for item in items:
+    for key in ("version", "url", "sha256", "license"):
+        # vpncScript calls its source identifier a revision rather than version.
+        if key == "version" and "version" not in item:
+            assert item.get("revision")
+        else:
+            assert item.get(key), (item, key)
+    assert re.fullmatch(r"[0-9a-f]{64}", item["sha256"])
+    assert item.get("expectedDylibs") is not None
+PY
+
+if rg -q '/opt/homebrew/bin/openconnect|/usr/local/bin/openconnect' \
+  "$repo_root/Helper/OpenConnectProcessService.swift" 2>/dev/null; then
+    print -u2 "helper must not execute Homebrew"
+    exit 1
+fi
+
+requested_arch="arm64"
+[[ "$(uname -m)" == "$requested_arch" ]] && requested_arch="x86_64"
+if "$build_script" --arch "$requested_arch" --lock "$lockfile" --output "$(mktemp -d)" >/dev/null 2>&1; then
+    print -u2 "builder accepted a non-native architecture"
+    exit 1
+fi
+
+print "build-openconnect-runtime: policy checks passed"

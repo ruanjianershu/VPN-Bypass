@@ -1,0 +1,160 @@
+import Foundation
+import VPNBypassCore
+
+#if canImport(Darwin)
+import Darwin
+#endif
+
+@main
+struct VPNBypassVpncAdapter {
+    private static let sessionRoot = "/var/run/vpn-bypass-openconnect"
+    private static let stateSuffix = ".teardown.json"
+
+    static func main() {
+        do {
+            try run(arguments: Array(CommandLine.arguments.dropFirst()), environment: ProcessInfo.processInfo.environment)
+        } catch {
+            FileHandle.standardError.write(Data("vpnc adapter: operation refused\n".utf8))
+            Foundation.exit(1)
+        }
+    }
+
+    static func run(arguments: [String], environment: [String: String]) throws {
+        let recovery = arguments == ["--recover-disconnect"]
+        guard arguments.isEmpty || recovery else { throw AdapterError.invalidArguments }
+
+        let sessionID = try requireSessionID(environment)
+        let sessionDirectory = try validatedSessionDirectory(environment["VPNBYPASS_SESSION_DIR"])
+        let stateURL = sessionDirectory.appendingPathComponent(sessionID + stateSuffix, isDirectory: false)
+        let scriptURL = try scriptURL()
+
+        let state: ManagedVpncTeardownState
+        let reason: String
+        if recovery {
+            let data = try Data(contentsOf: stateURL, options: [.mappedIfSafe])
+            var recovered = try ManagedVpncTeardownState.decode(data)
+            guard recovered.sessionID == sessionID else { throw AdapterError.invalidState }
+            recovered.environment["reason"] = "disconnect"
+            state = try recovered.validated()
+            reason = "disconnect"
+        } else if environment["reason"] == "disconnect", FileManager.default.fileExists(atPath: stateURL.path) {
+            let data = try Data(contentsOf: stateURL, options: [.mappedIfSafe])
+            var existing = try ManagedVpncTeardownState.decode(data)
+            guard existing.sessionID == sessionID else { throw AdapterError.invalidState }
+            existing.environment["reason"] = "disconnect"
+            state = try existing.validated()
+            reason = "disconnect"
+        } else {
+            var captured = environment.filter { ManagedVpncTeardownState.allowedEnvironmentKeys.contains($0.key) }
+            captured["reason"] = environment["reason"] ?? "connect"
+            state = try ManagedVpncTeardownState(
+                sessionID: sessionID,
+                environment: captured,
+                defaultRouteSnapshot: environment["VPNBYPASS_DEFAULT_ROUTE_SNAPSHOT"],
+                dnsSnapshot: environment["VPNBYPASS_DNS_SNAPSHOT"]
+            ).validated()
+            reason = state.environment["reason"] ?? "connect"
+        }
+
+        let exitCode = try invokeScript(at: scriptURL, environment: state.environment)
+        guard exitCode == 0 else { throw AdapterError.scriptFailed(exitCode) }
+
+        if reason == "connect" {
+            try persist(state, at: stateURL)
+        } else {
+            try removeState(at: stateURL)
+        }
+    }
+
+    private static func requireSessionID(_ environment: [String: String]) throws -> String {
+        guard let value = environment["VPNBYPASS_SESSION_ID"], !value.isEmpty,
+              value.utf8.count <= 128,
+              value.unicodeScalars.allSatisfy({
+                  switch $0.value {
+                  case 45, 48...57, 65...90, 95, 97...122: return true
+                  default: return false
+                  }
+              }) else {
+            throw AdapterError.invalidSession
+        }
+        return value
+    }
+
+    private static func validatedSessionDirectory(_ raw: String?) throws -> URL {
+        guard let raw, raw.hasPrefix(sessionRoot + "/"), raw.utf8.count <= 512,
+              !raw.contains(".."), !raw.contains("//"),
+              let rootURL = URL(string: "file://" + raw), rootURL.path == raw else {
+            throw AdapterError.invalidSessionDirectory
+        }
+        var statInfo = stat()
+        guard lstat(raw, &statInfo) == 0,
+              (statInfo.st_mode & S_IFMT) == S_IFDIR,
+              statInfo.st_uid == 0,
+              (statInfo.st_mode & 0o777) == 0o700 else {
+            throw AdapterError.invalidSessionDirectory
+        }
+        return URL(fileURLWithPath: raw, isDirectory: true)
+    }
+
+    private static func scriptURL() throws -> URL {
+        guard let executable = CommandLine.arguments.first else { throw AdapterError.invalidArguments }
+        let adapter = URL(fileURLWithPath: executable)
+        let script = adapter.deletingLastPathComponent().appendingPathComponent("vpnc-script")
+        var info = stat()
+        guard lstat(script.path, &info) == 0,
+              (info.st_mode & S_IFMT) == S_IFREG,
+              info.st_uid == 0,
+              (info.st_mode & 0o022) == 0 else {
+            throw AdapterError.invalidScript
+        }
+        return script
+    }
+
+    private static func invokeScript(at scriptURL: URL, environment: [String: String]) throws -> Int32 {
+        let process = Process()
+        process.executableURL = scriptURL
+        process.arguments = []
+        var scriptEnvironment = environment
+        scriptEnvironment["PATH"] = "/usr/bin:/bin:/usr/sbin:/sbin"
+        scriptEnvironment["VPNBYPASS_SESSION_ID"] = environment["VPNBYPASS_SESSION_ID"]
+        process.environment = scriptEnvironment
+        try process.run()
+        process.waitUntilExit()
+        return process.terminationStatus
+    }
+
+    private static func persist(_ state: ManagedVpncTeardownState, at destination: URL) throws {
+        let data = try state.encodedData()
+        let temporary = destination.deletingLastPathComponent()
+            .appendingPathComponent(".\(destination.lastPathComponent).tmp-\(getpid())")
+        let fd = open(temporary.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
+        guard fd >= 0 else { throw AdapterError.persistFailed }
+        var needsClose = true
+        defer {
+            if needsClose { _ = close(fd) }
+        }
+        let written = data.withUnsafeBytes { buffer -> Int in
+            guard let baseAddress = buffer.baseAddress else { return 0 }
+            return Darwin.write(fd, baseAddress, buffer.count)
+        }
+        guard written == data.count, fsync(fd) == 0 else { throw AdapterError.persistFailed }
+        guard fchmod(fd, 0o600) == 0 else { throw AdapterError.persistFailed }
+        guard close(fd) == 0 else { throw AdapterError.persistFailed }
+        needsClose = false
+        guard rename(temporary.path, destination.path) == 0 else { throw AdapterError.persistFailed }
+    }
+
+    private static func removeState(at url: URL) throws {
+        guard unlink(url.path) == 0 || errno == ENOENT else { throw AdapterError.persistFailed }
+    }
+
+    private enum AdapterError: Error {
+        case invalidArguments
+        case invalidSession
+        case invalidSessionDirectory
+        case invalidScript
+        case invalidState
+        case persistFailed
+        case scriptFailed(Int32)
+    }
+}

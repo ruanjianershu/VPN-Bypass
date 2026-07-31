@@ -31,6 +31,11 @@ let package = Package(
             dependencies: ["VPNBypassCore"],
             path: "Sources/vpnb"
         ),
+        .executableTarget(
+            name: "VPNBypassVpncAdapter",
+            dependencies: ["VPNBypassCore"],
+            path: "Sources/VPNBypassVpncAdapter"
+        ),
         .testTarget(
             name: "VPNBypassTests",
             dependencies: ["VPNBypassCore"],

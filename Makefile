@@ -1,4 +1,4 @@
-.PHONY: build build-helper bundle clean run install install-helper release dmg
+.PHONY: build build-helper runtime-native verify-runtime-native runtime-universal verify-runtime bundle clean run install install-helper release release-local dmg
 
 APP_NAME = VPN Bypass
 BUNDLE_ID = com.geiserx.vpn-bypass
@@ -7,10 +7,32 @@ BUILD_DIR = .build/apple/Products/Release
 APP_BUNDLE = $(APP_NAME).app
 HELPER_BUILD_DIR = .build/helper
 VERSION = $(shell git describe --tags --abbrev=0 2>/dev/null | sed 's/^v//' || echo "0.0.0")
+OPENCONNECT_RUNTIME = .build/openconnect-runtime/universal
 
 # Main app build (universal binary)
 build:
-	swift build -c release --arch arm64 --arch x86_64
+	MACOSX_DEPLOYMENT_TARGET=13.0 swift build -c release --arch arm64 --arch x86_64
+
+runtime-native:
+	zsh scripts/build-openconnect-runtime-native.sh \
+	  --arch "$$(uname -m)" \
+	  --lock OpenConnectRuntime/runtime-lock.json \
+	  --output ".build/openconnect-runtime/native-$$(uname -m)"
+
+verify-runtime-native:
+	zsh scripts/verify-openconnect-runtime.sh \
+	  ".build/openconnect-runtime/native-$$(uname -m)" \
+	  --expected-arch "$$(uname -m)"
+
+runtime-universal: build
+	zsh scripts/merge-openconnect-runtime.sh \
+	  --arm64 .build/openconnect-runtime/native-arm64 \
+	  --x86_64 .build/openconnect-runtime/native-x86_64 \
+	  --adapter .build/apple/Products/Release/VPNBypassVpncAdapter \
+	  --output "$(OPENCONNECT_RUNTIME)"
+
+verify-runtime:
+	zsh scripts/verify-openconnect-runtime.sh "$(OPENCONNECT_RUNTIME)"
 
 # Helper tool build (universal binary)
 build-helper:
@@ -38,7 +60,7 @@ build-helper:
 	@echo "Helper built (universal): $(HELPER_BUILD_DIR)/$(HELPER_ID)"
 
 # Create app bundle with helper embedded
-bundle: build build-helper
+bundle: verify-runtime build build-helper
 	@echo "Creating app bundle..."
 	@rm -rf "$(APP_BUNDLE)"
 	@mkdir -p "$(APP_BUNDLE)/Contents/MacOS"
@@ -56,6 +78,8 @@ bundle: build build-helper
 	@echo "Version stamped: $(VERSION)"
 	@cp $(HELPER_BUILD_DIR)/$(HELPER_ID) "$(APP_BUNDLE)/Contents/MacOS/"
 	@cp Helper/Launchd.plist "$(APP_BUNDLE)/Contents/Library/LaunchDaemons/$(HELPER_ID).plist"
+	@mkdir -p "$(APP_BUNDLE)/Contents/Resources/OpenConnectRuntime"
+	@cp -R "$(OPENCONNECT_RUNTIME)/." "$(APP_BUNDLE)/Contents/Resources/OpenConnectRuntime/"
 	@echo "APPL????" > "$(APP_BUNDLE)/Contents/PkgInfo"
 	@# Copy assets
 	@cp assets/AppIcon.icns "$(APP_BUNDLE)/Contents/Resources/"
@@ -110,15 +134,31 @@ uninstall-helper:
 	@echo "Helper uninstalled"
 
 # Create signed release DMG for distribution
-release: bundle
-	@echo "Creating release v$(VERSION)..."
-	@codesign --force --deep --sign - "$(APP_BUNDLE)"
+release: verify-runtime bundle
+	@test -n "$(VPN_BYPASS_CODESIGN_IDENTITY)" || (echo "VPN_BYPASS_CODESIGN_IDENTITY is required for production release"; exit 1)
+	@test "$(VPN_BYPASS_CODESIGN_IDENTITY)" != "-" || (echo "ad-hoc signing is not permitted for production release"; exit 1)
+	@echo "Creating signed release v$(VERSION)..."
+	@codesign --force --sign "$(VPN_BYPASS_CODESIGN_IDENTITY)" "$(APP_BUNDLE)/Contents/MacOS/$(HELPER_ID)"
+	@codesign --force --sign "$(VPN_BYPASS_CODESIGN_IDENTITY)" "$(APP_BUNDLE)/Contents/MacOS/vpnb"
+	@codesign --force --sign "$(VPN_BYPASS_CODESIGN_IDENTITY)" "$(APP_BUNDLE)/Contents/MacOS/VPNBypass"
+	@codesign --force --sign "$(VPN_BYPASS_CODESIGN_IDENTITY)" "$(APP_BUNDLE)"
+	@codesign --verify --deep --strict "$(APP_BUNDLE)"
 	@mkdir -p dist
 	@$(MAKE) dmg
 	@echo ""
 	@echo "✅ Release created!"
 	@echo "   DMG: dist/VPN-Bypass-$(VERSION).dmg"
 	@echo "   SHA256: $$(shasum -a 256 dist/VPN-Bypass-$(VERSION).dmg | awk '{print $$1}')"
+
+release-local: verify-runtime bundle
+	@echo "Creating local acceptance release v$(VERSION)..."
+	@codesign --force --sign - "$(APP_BUNDLE)/Contents/MacOS/$(HELPER_ID)"
+	@codesign --force --sign - "$(APP_BUNDLE)/Contents/MacOS/vpnb"
+	@codesign --force --sign - "$(APP_BUNDLE)/Contents/MacOS/VPNBypass"
+	@codesign --force --sign - "$(APP_BUNDLE)"
+	@codesign --verify --deep --strict "$(APP_BUNDLE)"
+	@mkdir -p dist
+	@$(MAKE) dmg
 
 # Create DMG
 dmg:
