@@ -368,6 +368,36 @@ final class ExportImportConfigTests: RouteManagerTestCase {
         try? FileManager.default.removeItem(at: url)
     }
 
+    func testImportClearsPrefilledOpenConnectPinConfirmation() throws {
+        let pin = "pin-sha256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+        var config = RouteManager.Config()
+        config.openConnectProfile = OpenConnectProfile(
+            serverURL: "https://vpn.example.com/group",
+            username: "alice",
+            serverCertificatePin: pin,
+            confirmedServerCertificatePin: pin,
+            enabled: true
+        )
+        let export = RouteManager.ExportData(
+            version: "2.0",
+            exportDate: Date(),
+            config: config
+        )
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("prefilled-pin-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try JSONEncoder().encode(export).write(to: url)
+        rm.isVPNConnected = false
+
+        XCTAssertTrue(rm.importConfig(from: url))
+        let importedProfile = try XCTUnwrap(rm.config.openConnectProfile)
+        XCTAssertEqual(importedProfile.serverCertificatePin, pin)
+        XCTAssertNil(importedProfile.confirmedServerCertificatePin)
+        XCTAssertThrowsError(try importedProfile.validated()) { error in
+            XCTAssertEqual(error as? OpenConnectProfileError, .unconfirmedCertificatePin)
+        }
+    }
+
     func testImportInvalidFileReturnsFalse() {
         let tmpURL = FileManager.default.temporaryDirectory.appendingPathComponent("bad-import.json")
         try? "not json".data(using: .utf8)!.write(to: tmpURL)

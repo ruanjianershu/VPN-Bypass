@@ -300,8 +300,14 @@ final class RouteManager: ObservableObject {
             let data = try Data(contentsOf: url)
             let exportData = try JSONDecoder().decode(ExportData.self, from: data)
 
+            // Imported files are untrusted and may prefill the local-only pin
+            // confirmation. Keep the advertised pin, but require this Mac's user
+            // to confirm it before the managed VPN can connect.
+            var importedConfig = exportData.config
+            importedConfig.openConnectProfile?.confirmedServerCertificatePin = nil
+
             // Merge or replace config, then normalize built-in services
-            config = exportData.config
+            config = importedConfig
             mergeBuiltInServices()
             saveConfig()
 
