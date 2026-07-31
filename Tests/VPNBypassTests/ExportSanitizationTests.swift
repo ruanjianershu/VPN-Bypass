@@ -42,4 +42,41 @@ final class ExportSanitizationTests: XCTestCase {
         XCTAssertFalse(json.contains("route-user"))
         XCTAssertFalse(json.contains("route-pass"))
     }
+
+    func testSanitizedForExportPreservesProfileButRequiresPinReconfirmation() throws {
+        let pin = "pin-sha256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+        var cfg = RouteManager.Config()
+        cfg.openConnectProfile = OpenConnectProfile(
+            id: UUID(uuidString: "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE")!,
+            displayName: "Work VPN",
+            serverURL: "https://vpn.example.com:10000/group",
+            username: "alice",
+            compatibilityPreset: .ciscoSecureClient5Mac,
+            serverCertificatePin: pin,
+            confirmedServerCertificatePin: pin,
+            autoConnectAtLogin: false,
+            autoReconnect: false,
+            enabled: true
+        )
+
+        let sanitized = cfg.sanitizedForExport()
+        let exportedProfile = try XCTUnwrap(sanitized.openConnectProfile)
+
+        XCTAssertEqual(exportedProfile.id, cfg.openConnectProfile?.id)
+        XCTAssertEqual(exportedProfile.displayName, "Work VPN")
+        XCTAssertEqual(exportedProfile.serverURL, "https://vpn.example.com:10000/group")
+        XCTAssertEqual(exportedProfile.username, "alice")
+        XCTAssertEqual(exportedProfile.compatibilityPreset, .ciscoSecureClient5Mac)
+        XCTAssertEqual(exportedProfile.serverCertificatePin, pin)
+        XCTAssertNil(exportedProfile.confirmedServerCertificatePin)
+        XCTAssertFalse(exportedProfile.autoConnectAtLogin)
+        XCTAssertFalse(exportedProfile.autoReconnect)
+        XCTAssertTrue(exportedProfile.enabled)
+
+        XCTAssertThrowsError(try exportedProfile.validated()) { error in
+            XCTAssertEqual(error as? OpenConnectProfileError, .unconfirmedCertificatePin)
+        }
+
+        XCTAssertEqual(cfg.openConnectProfile?.confirmedServerCertificatePin, pin)
+    }
 }

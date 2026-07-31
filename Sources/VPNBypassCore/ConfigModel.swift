@@ -63,12 +63,47 @@ struct RouteVerificationResult: Identifiable {
 
 // SOCKS5 Proxy configuration for aggressive VPN bypass (corporate VPNs that block UDP)
 struct ProxyConfig: Codable, Equatable {
+    private enum CodingKeys: String, CodingKey {
+        case enabled
+        case server
+        case port
+        case username
+        case password
+        case useForServices
+    }
+
     var enabled: Bool = false
     var server: String = ""
     var port: Int = 1080
     var username: String = ""
     var password: String = ""
     var useForServices: [String] = []  // Service IDs that should use proxy (empty = all enabled services)
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        enabled = try container.decodeIfPresent(Bool.self, forKey: .enabled) ?? false
+        server = try container.decodeIfPresent(String.self, forKey: .server) ?? ""
+        port = try container.decodeIfPresent(Int.self, forKey: .port) ?? 1080
+        username = try container.decodeIfPresent(String.self, forKey: .username) ?? ""
+        password = try container.decodeIfPresent(String.self, forKey: .password) ?? ""
+        useForServices = try container.decodeIfPresent([String].self, forKey: .useForServices) ?? []
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(enabled, forKey: .enabled)
+        try container.encode(server, forKey: .server)
+        try container.encode(port, forKey: .port)
+        if !username.isEmpty {
+            try container.encode(username, forKey: .username)
+        }
+        if !password.isEmpty {
+            try container.encode(password, forKey: .password)
+        }
+        try container.encode(useForServices, forKey: .useForServices)
+    }
     
     var isConfigured: Bool {
         !server.isEmpty && port > 0 && port < 65536
@@ -88,6 +123,7 @@ struct Config: Codable {
     var proxyConfig: ProxyConfig = ProxyConfig()  // SOCKS5 proxy for aggressive bypass mode
     var routingMode: RoutingMode = .bypass  // Bypass = domains bypass VPN, VPN Only = only listed domains use VPN
     var inverseDomains: [DomainEntry] = []  // Domains that should use VPN in VPN Only mode
+    var openConnectProfile: OpenConnectProfile? = nil
 
     // Multi-route model (P0 / VPN-Bypass-3sc.7). Additive + dormant: while
     // schemaVersion == 1 the bypass/vpnOnly engine above stays authoritative;
@@ -113,6 +149,7 @@ struct Config: Codable {
         proxyConfig = try container.decodeIfPresent(ProxyConfig.self, forKey: .proxyConfig) ?? ProxyConfig()
         routingMode = try container.decodeIfPresent(RoutingMode.self, forKey: .routingMode) ?? .bypass
         inverseDomains = try container.decodeIfPresent([DomainEntry].self, forKey: .inverseDomains) ?? []
+        openConnectProfile = try container.decodeIfPresent(OpenConnectProfile.self, forKey: .openConnectProfile)
 
         routes = try container.decodeIfPresent([Route].self, forKey: .routes) ?? []
         rules = try container.decodeIfPresent([Rule].self, forKey: .rules) ?? []
@@ -289,6 +326,7 @@ struct Config: Codable {
         var copy = self
         copy.proxyConfig.username = ""
         copy.proxyConfig.password = ""
+        copy.openConnectProfile?.confirmedServerCertificatePin = nil
         copy.routes = copy.routes.map { route in
             var r = route
             r.proxyUser = nil

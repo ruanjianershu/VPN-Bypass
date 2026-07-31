@@ -26,6 +26,7 @@ final class ConfigBackwardCompatTests: XCTestCase {
         XCTAssertEqual(config.fallbackDNS, ["1.1.1.1", "8.8.8.8"])
         XCTAssertEqual(config.routingMode, .bypass)
         XCTAssertTrue(config.inverseDomains.isEmpty)
+        XCTAssertNil(config.openConnectProfile)
     }
 
     func testDecodeEmptyJSONProducesDefaultProxyConfig() throws {
@@ -129,6 +130,18 @@ final class ConfigBackwardCompatTests: XCTestCase {
         original.fallbackDNS = ["9.9.9.9", "208.67.222.222"]
         original.routingMode = .vpnOnly
         original.inverseDomains = [RouteManager.DomainEntry(domain: "internal.corp")]
+        original.openConnectProfile = OpenConnectProfile(
+            id: UUID(uuidString: "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE")!,
+            displayName: "Work VPN",
+            serverURL: "https://vpn.example.com:10000/group",
+            username: "alice",
+            compatibilityPreset: .ciscoSecureClient5Mac,
+            serverCertificatePin: "pin-sha256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+            confirmedServerCertificatePin: "pin-sha256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+            autoConnectAtLogin: false,
+            autoReconnect: false,
+            enabled: true
+        )
 
         var proxy = RouteManager.ProxyConfig()
         proxy.enabled = true
@@ -158,6 +171,7 @@ final class ConfigBackwardCompatTests: XCTestCase {
         XCTAssertEqual(decoded.proxyConfig.username, "user")
         XCTAssertEqual(decoded.proxyConfig.password, "pass")
         XCTAssertEqual(decoded.proxyConfig.useForServices, ["telegram"])
+        XCTAssertEqual(decoded.openConnectProfile, original.openConnectProfile)
     }
 
     func testConfigDefaultInitRoundTrip() throws {
