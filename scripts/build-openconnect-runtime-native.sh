@@ -158,8 +158,12 @@ chmod 444 "$stage/etc/ca-bundle.pem"
 # fail-closed for malformed archives and never synthesizes a license fallback.
 "$PYTHON_BIN" "$repo_root/scripts/extract-openconnect-license-texts.py" \
   "$lockfile" "$cache" "$stage/licenses"
-cp -R "$openconnect_source/COPYING" "$stage/licenses/OpenConnect-LICENSE" 2>/dev/null || true
-[[ -f "$stage/licenses/OpenConnect-LICENSE" ]] || { print -u2 "OpenConnect source is missing its license text"; exit 1; }
+openconnect_license="$(/usr/bin/find "$stage/licenses/openconnect" -type f -print | LC_ALL=C sort | /usr/bin/head -n 1)"
+[[ -n "$openconnect_license" && -f "$openconnect_license" ]] || {
+  print -u2 "OpenConnect source is missing its extracted license text"
+  exit 1
+}
+cp "$openconnect_license" "$stage/licenses/OpenConnect-LICENSE"
 chmod 444 "$stage/licenses/OpenConnect-LICENSE"
 
 cp "$prefix/bin/openconnect" "$stage/bin/openconnect"
