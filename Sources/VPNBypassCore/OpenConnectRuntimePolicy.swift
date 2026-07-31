@@ -156,7 +156,8 @@ enum OpenConnectRuntimePolicy {
             try validateKindShape(entry)
 
             if entry.kind == .dylib {
-                guard let installName = entry.installName, isSafeString(installName) else {
+                guard let installName = entry.installName,
+                      isSafeDylibInstallName(installName, forRelativePath: path) else {
                     throw OpenConnectRuntimePolicyError.invalidManifest("installName:\(path)")
                 }
                 guard dylibInstallNames[installName] == nil else {
@@ -234,7 +235,9 @@ enum OpenConnectRuntimePolicy {
 
         if let dependencies = entry.dependencies {
             for dependency in dependencies {
-                guard !dependency.isEmpty, isSafeString(dependency) else {
+                guard !dependency.isEmpty,
+                      isSafeString(dependency),
+                      isSafeDependencyReference(dependency) else {
                     throw OpenConnectRuntimePolicyError.invalidManifest("dependency:\(entry.path)")
                 }
             }
@@ -337,8 +340,90 @@ enum OpenConnectRuntimePolicy {
     }
 
     private static func isSystemDependency(_ dependency: String) -> Bool {
-        dependency == "/usr/lib" || dependency.hasPrefix("/usr/lib/") ||
-            dependency == "/System" || dependency.hasPrefix("/System/")
+        guard let components = canonicalAbsolutePathComponents(dependency) else {
+            return false
+        }
+
+        // `/usr/lib/<basename>` is the only approved path under /usr.  In
+        // particular, do not use a raw prefix check: `/usr/lib/../..` must
+        // not be treated as a system library.
+        if components.count == 4,
+           components[1] == "usr",
+           components[2] == "lib" {
+            return true
+        }
+
+        // Frameworks and private frameworks live below /System/Library.  A
+        // canonical component walk intentionally permits nested framework
+        // paths but rejects empty, `.` and `..` components.
+        return components.count >= 4 &&
+            components[1] == "System" &&
+            components[2] == "Library"
+    }
+
+    private static func isSafeDylibInstallName(
+        _ installName: String,
+        forRelativePath path: String
+    ) -> Bool {
+        guard installName.hasPrefix("@rpath/"),
+              let basename = path.split(separator: "/").last,
+              basename != ".", basename != "..",
+              String(basename).hasSuffix(".dylib"),
+              installName == "@rpath/\(basename)",
+              isSafeDylibBasename(String(basename)) else {
+            return false
+        }
+        return true
+    }
+
+    private static func isSafeDependencyReference(_ dependency: String) -> Bool {
+        if isSystemDependency(dependency) {
+            return true
+        }
+
+        if dependency.hasPrefix("@rpath/") {
+            return isSafeDylibBasename(String(dependency.dropFirst("@rpath/".count)))
+        }
+
+        // Keep support for a relative manifest path, but require the exact
+        // `lib/<basename>.dylib` shape so a dependency cannot escape the
+        // trusted runtime through an absolute or loader/executable path.
+        guard let normalized = try? normalizedRelativePath(dependency),
+              normalized == dependency,
+              normalized.hasPrefix("lib/"),
+              normalized.split(separator: "/").count == 2,
+              let basename = normalized.split(separator: "/").last else {
+            return false
+        }
+        return isSafeDylibBasename(String(basename))
+    }
+
+    private static func isSafeDylibBasename(_ basename: String) -> Bool {
+        !basename.isEmpty &&
+            basename.hasSuffix(".dylib") &&
+            !basename.contains("/") &&
+            basename != "." &&
+            basename != ".." &&
+            isSafeString(basename)
+    }
+
+    private static func canonicalAbsolutePathComponents(_ path: String) -> [String]? {
+        guard !path.isEmpty,
+              isSafeString(path),
+              !path.contains("\\") else {
+            return nil
+        }
+
+        let components = path.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        guard components.count >= 2,
+              components.first == "",
+              components.dropFirst().allSatisfy({
+                  !$0.isEmpty && $0 != "." && $0 != ".."
+              }),
+              components.joined(separator: "/") == path else {
+            return nil
+        }
+        return components
     }
 
     private static func normalizedRelativePath(_ path: String) throws -> String {

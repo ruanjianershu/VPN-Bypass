@@ -301,6 +301,86 @@ final class OpenConnectRuntimePolicyTests: XCTestCase {
             inspector: duplicateInspector
         ))
     }
+
+    func testManifestRejectsTraversalHiddenBehindApprovedSystemDependencyPrefix() {
+        for dependency in [
+            "/usr/lib/../../tmp/evil.dylib",
+            "/System/Library/../../tmp/evil.dylib",
+            "/usr/lib//tmp/evil.dylib",
+            "/System//tmp/evil.dylib"
+        ] {
+            var manifest = validManifest()
+            manifest.files[0] = file(
+                "bin/openconnect",
+                kind: .executable,
+                hash: String(repeating: "a", count: 64),
+                mode: 0o555,
+                dependencies: [dependency]
+            )
+            XCTAssertThrowsError(
+                try OpenConnectRuntimePolicy.validate(
+                    manifest,
+                    inspector: validInspector(for: validManifest())
+                ),
+                "accepted unsafe system dependency: \(dependency)"
+            )
+        }
+    }
+
+    func testManifestRejectsDylibInstallNameAndDependencyPathEscapes() {
+        for escapedName in [
+            "/tmp/evil.dylib",
+            "@executable_path/../../tmp/evil.dylib",
+            "@loader_path/../../tmp/evil.dylib",
+            "@rpath/../tmp/evil.dylib",
+            "@rpath/lib/../evil.dylib"
+        ] {
+            var manifest = validManifest()
+            manifest.files[0] = file(
+                "bin/openconnect",
+                kind: .executable,
+                hash: String(repeating: "a", count: 64),
+                mode: 0o555,
+                dependencies: [escapedName]
+            )
+            manifest.files[1] = file(
+                "lib/libopenconnect.5.dylib",
+                kind: .dylib,
+                hash: String(repeating: "b", count: 64),
+                mode: 0o444,
+                installName: escapedName
+            )
+            XCTAssertThrowsError(
+                try OpenConnectRuntimePolicy.validate(
+                    manifest,
+                    inspector: validInspector(for: validManifest())
+                ),
+                "accepted dylib path escape: \(escapedName)"
+            )
+        }
+
+        var validRPath = validManifest()
+        validRPath.files[0] = file(
+            "bin/openconnect",
+            kind: .executable,
+            hash: String(repeating: "a", count: 64),
+            mode: 0o555,
+            dependencies: ["@rpath/libopenconnect.5.dylib"]
+        )
+        validRPath.files[1] = file(
+            "lib/libopenconnect.5.dylib",
+            kind: .dylib,
+            hash: String(repeating: "b", count: 64),
+            mode: 0o444,
+            installName: "@rpath/libopenconnect.5.dylib"
+        )
+        XCTAssertNoThrow(
+            try OpenConnectRuntimePolicy.validate(
+                validRPath,
+                inspector: validInspector(for: validRPath)
+            )
+        )
+    }
 }
 
 private final class FakeRuntimeInspector: OpenConnectRuntimeInspecting {
