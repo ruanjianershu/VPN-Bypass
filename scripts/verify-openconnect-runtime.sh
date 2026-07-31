@@ -37,7 +37,7 @@ done < <(/usr/bin/find "$root" -type d -mindepth 1 -print)
 [[ -f "$root/manifest.json" ]] || { print -u2 "manifest missing"; exit 1; }
 
 "$PYTHON_BIN" - "$root" "$fixture" "$require_root" "$expected_arch" <<'PY'
-import hashlib,json,os,stat,sys
+import hashlib,json,os,stat,subprocess,sys
 root=sys.argv[1]; fixture=sys.argv[2]=='1'; require_root=sys.argv[3]=='1'; expected_arch=sys.argv[4]
 manifest=json.load(open(os.path.join(root,'manifest.json')))
 assert manifest.get('version')==1 and manifest.get('openConnectVersion')
@@ -65,6 +65,15 @@ for dirpath,_,names in os.walk(root):
     rel=os.path.relpath(os.path.join(dirpath,n),root)
     if rel!='manifest.json': actual.append(rel)
 assert set(actual)==paths, (set(actual)-paths,paths-set(actual))
+if not fixture:
+  for path in actual:
+    full=os.path.join(root,path)
+    is_macho='Mach-O' in subprocess.check_output(['file',full],text=True)
+    kind=next(e['kind'] for e in entries if e['path']==path)
+    if is_macho and kind not in ('executable','dylib'):
+      raise SystemExit(f'Mach-O file has non-binary manifest kind: {path}')
+    if kind in ('executable','dylib') and not is_macho:
+      raise SystemExit(f'binary manifest entry is not Mach-O: {path}')
 PY
 
 if [[ "$fixture" != 1 ]]; then
@@ -77,9 +86,13 @@ if [[ "$fixture" != 1 ]]; then
     mode="${owner##*:}"
     (( (8#$mode & 8#022) == 0 && (8#$mode & ~8#755) == 0 )) || { print -u2 "runtime directory mode is unsafe: $directory"; exit 1; }
   done
-  for path in "$root/bin/openconnect" "$root/libexec/vpn-bypass-vpnc-adapter" "$root/lib"/*.dylib(N); do
-    [[ -f "$path" ]] || continue
-    file "$path" | grep -q 'Mach-O' || { print -u2 "non-Mach-O runtime binary: $path"; exit 1; }
+  while IFS= read -r path; do
+    [[ "$(file "$path")" == *Mach-O* ]] || continue
+    rel="${path#$root/}"
+    case "$rel" in
+      bin/openconnect|libexec/vpn-bypass-vpnc-adapter|lib/*.dylib) ;;
+      *) print -u2 "unexpected Mach-O runtime file: $rel"; exit 1 ;;
+    esac
     while IFS= read -r dependency; do
       [[ -n "$dependency" ]] || continue
       basename="${dependency:t}"
@@ -135,7 +148,7 @@ PY
     else
       [[ -z "$rpaths" ]] || { print -u2 "unexpected rpath outside bin/openconnect: $path"; exit 1; }
     fi
-  done
+  done < <(/usr/bin/find "$root" -type f -print)
   "$PYTHON_BIN" - "$root" <<'PY'
 import json, os, subprocess, sys
 root=sys.argv[1]

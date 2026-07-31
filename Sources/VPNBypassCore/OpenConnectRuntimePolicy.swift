@@ -4,6 +4,13 @@ import Foundation
 import Darwin
 #endif
 
+/// Canonical installation location for the helper-owned OpenConnect runtime.
+/// Keep this in the shared core target so command construction, installation,
+/// and the vpnc adapter cannot silently drift to different roots.
+public enum OpenConnectRuntimeLocation {
+    public static let installedRoot = "/Library/PrivilegedHelperTools/com.geiserx.vpnbypass.openconnect-runtime"
+}
+
 /// The small, signed description of the OpenConnect runtime shipped with the
 /// helper.  The manifest is data only; all trust decisions are made by
 /// `OpenConnectRuntimePolicy` against metadata read through the inspector.

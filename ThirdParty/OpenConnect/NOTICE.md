@@ -15,8 +15,10 @@ and distributed dynamic libraries.
     it never relies on a relauncher's parent PID.
 * GMP, GnuTLS, Nettle, p11-kit, stoken, gettext, CA certificates,
   libunistring, json-c, libidn2, libtasn1, libtommath, and libtomcrypt are
-  distributed only when listed in the lockfile, under the SPDX licenses and
-  exact SHA-256 digests recorded there.
+  locked build inputs. Only libraries named by an entry's `expectedDylibs`
+  field are copied into the runtime; all source inputs remain hash-checked and
+  are included in the corresponding-source archive under the SPDX licenses
+  and exact SHA-256 digests recorded in the lockfile.
 
 The corresponding source archive produced by
 `scripts/collect-openconnect-sources.sh` contains the locked source inputs,

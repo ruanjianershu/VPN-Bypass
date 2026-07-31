@@ -26,14 +26,6 @@
       "expectedDylibs": ["libgmp.10.dylib"]
     },
     {
-      "name": "gnutls",
-      "version": "3.8.13",
-      "url": "https://www.gnupg.org/ftp/gcrypt/gnutls/v3.8/gnutls-3.8.13.tar.xz",
-      "sha256": "ffed8ec1bf09c2426d4f14aae377de4753b53e537d685e604e99a8b16ca9c97e",
-      "license": "LGPL-2.1-or-later AND GPL-3.0-only",
-      "expectedDylibs": ["libgnutls.30.dylib"]
-    },
-    {
       "name": "nettle",
       "version": "4.0",
       "url": "https://ftpmirror.gnu.org/gnu/nettle/nettle-4.0.tar.gz",
@@ -106,12 +98,20 @@
       "expectedDylibs": ["libtasn1.6.dylib"]
     },
     {
+      "name": "gnutls",
+      "version": "3.8.13",
+      "url": "https://www.gnupg.org/ftp/gcrypt/gnutls/v3.8/gnutls-3.8.13.tar.xz",
+      "sha256": "ffed8ec1bf09c2426d4f14aae377de4753b53e537d685e604e99a8b16ca9c97e",
+      "license": "LGPL-2.1-or-later AND GPL-3.0-only",
+      "expectedDylibs": ["libgnutls.30.dylib"]
+    },
+    {
       "name": "libtommath",
       "version": "1.3.0",
       "url": "https://github.com/libtom/libtommath/releases/download/v1.3.0/ltm-1.3.0.tar.xz",
       "sha256": "296272d93435991308eb73607600c034b558807a07e829e751142e65ccfa9d08",
       "license": "Unlicense",
-      "expectedDylibs": ["libtommath.1.dylib"]
+      "expectedDylibs": []
     },
     {
       "name": "libtomcrypt",
@@ -119,7 +119,7 @@
       "url": "https://github.com/libtom/libtomcrypt/archive/refs/tags/v1.18.2.tar.gz",
       "sha256": "d870fad1e31cb787c85161a8894abb9d7283c2a654a9d3d4c6d45a1eba59952c",
       "license": "Unlicense",
-      "expectedDylibs": ["libtomcrypt.1.dylib"]
+      "expectedDylibs": []
     }
   ]
 }

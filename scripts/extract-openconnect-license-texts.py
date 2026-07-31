@@ -21,8 +21,8 @@ from pathlib import Path, PurePosixPath
 
 
 LICENSE_NAME = re.compile(
-    r"(?:^|[-_. ])(?:copying(?:\.lesser)?|licen[cs](?:e|es)?|notice|unlicense)"
-    r"(?:$|[-_. ])",
+    r"(?:^|[-_. ])(?:copying(?:\.lesser)?|licen[cs]e?s?|notices?|unlicense)"
+    r"(?:$|[-_. ]|v[0-9])",
     re.IGNORECASE,
 )
 
@@ -81,12 +81,15 @@ def main() -> int:
             shutil.rmtree(destination)
         destination.mkdir(parents=True)
         extracted = 0
+        is_archive = tarfile.is_tarfile(source)
         try:
-            if tarfile.is_tarfile(source):
+            if is_archive:
                 extracted = extract_archive(source, destination)
         except tarfile.TarError as exc:
             raise SystemExit(f"invalid locked source archive {name}: {exc}") from exc
-        if extracted == 0:
+        if is_archive and extracted == 0:
+            raise SystemExit(f"locked source archive has no identifiable license text: {name}")
+        if not is_archive:
             # Preserve the complete raw source for non-archive inputs.  This
             # includes the vpnc-script license header and the CA bundle's
             # distribution notice; no synthetic/fake license text is created.

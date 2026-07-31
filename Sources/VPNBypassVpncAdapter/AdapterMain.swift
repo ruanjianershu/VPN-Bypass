@@ -8,7 +8,6 @@ import Darwin
 @main
 struct VPNBypassVpncAdapter {
     private static let sessionRoot = "/var/run/vpn-bypass-openconnect"
-    private static let installedRuntimeRoot = "/Library/Application Support/VPN Bypass/OpenConnectRuntime"
     private static let stateSuffix = ".teardown.json"
 
     static func main() {
@@ -113,13 +112,13 @@ struct VPNBypassVpncAdapter {
 
     private static func scriptURL() throws -> URL {
         var rootInfo = stat()
-        guard lstat(installedRuntimeRoot, &rootInfo) == 0,
+        guard lstat(OpenConnectRuntimeLocation.installedRoot, &rootInfo) == 0,
               (rootInfo.st_mode & S_IFMT) == S_IFDIR,
               rootInfo.st_uid == 0,
               (rootInfo.st_mode & 0o022) == 0 else {
             throw AdapterError.invalidScript
         }
-        let script = URL(fileURLWithPath: installedRuntimeRoot, isDirectory: true)
+        let script = URL(fileURLWithPath: OpenConnectRuntimeLocation.installedRoot, isDirectory: true)
             .appendingPathComponent("libexec/vpnc-script")
         var libexecInfo = stat()
         let libexecPath = script.deletingLastPathComponent().path

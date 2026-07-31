@@ -28,6 +28,11 @@ lock = json.load(open(sys.argv[1]))
 assert lock["formatVersion"] == 1
 assert lock["deploymentTarget"] == "13.0"
 items = [lock["openConnect"], lock["vpncScript"], *lock["dependencies"]]
+order = {item["name"]: index for index, item in enumerate(lock["dependencies"])}
+for before, after in (("gmp", "nettle"), ("nettle", "gnutls"),
+                      ("libtasn1", "gnutls"), ("libunistring", "gnutls"),
+                      ("p11-kit", "gnutls")):
+    assert order[before] < order[after], (before, after)
 for item in items:
     for key in ("version", "url", "sha256", "license"):
         # vpncScript calls its source identifier a revision rather than version.

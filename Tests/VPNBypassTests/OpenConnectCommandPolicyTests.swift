@@ -3,7 +3,7 @@ import XCTest
 @testable import VPNBypassCore
 
 final class OpenConnectCommandPolicyTests: XCTestCase {
-    private let runtimeRoot = "/Library/PrivilegedHelperTools/com.geiserx.vpnbypass.openconnect-runtime"
+    private let runtimeRoot = OpenConnectRuntimeLocation.installedRoot
 
     func testCommandContainsNoPasswordAndUsesTrustedPaths() throws {
         let request = OpenConnectAuthenticatedStartRequest.fixture
