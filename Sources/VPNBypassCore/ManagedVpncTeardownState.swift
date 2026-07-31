@@ -29,6 +29,7 @@ public struct ManagedVpncTeardownState: Codable, Equatable, Sendable {
         "INTERNAL_IP4_NETMASKLEN",
         "INTERNAL_IP4_DNS",
         "INTERNAL_IP4_DNS_LIST",
+        "CISCO_DEF_DOMAIN",
         "CISCO_SPLIT_DNS",
         "CISCO_SPLIT_INC",
         "CISCO_SPLIT_EXC",
@@ -64,8 +65,30 @@ public struct ManagedVpncTeardownState: Codable, Equatable, Sendable {
         guard Self.isSafeSessionID(sessionID) else {
             throw ManagedVpncTeardownStateError.invalidField("sessionID")
         }
-        guard let reason = environment["reason"], reason == "connect" || reason == "disconnect" else {
+        try Self.validateEnvironment(environment, requireLifecycleReason: true)
+        for (name, value) in [("defaultRouteSnapshot", defaultRouteSnapshot), ("dnsSnapshot", dnsSnapshot)] {
+            if let value, !Self.isSafeValue(value, maximum: Self.maximumSnapshotBytes) {
+                throw ManagedVpncTeardownStateError.invalidField(name)
+            }
+        }
+        return self
+    }
+
+    /// Validates the allowlisted environment before invoking the script for a
+    /// transient OpenConnect lifecycle reason such as `pre-init` or
+    /// `attempt-reconnect`. Those invocations are deliberately not persisted,
+    /// but they still receive the same bounded, secret-free environment.
+    public static func validateEnvironment(
+        _ environment: [String: String],
+        requireLifecycleReason: Bool
+    ) throws {
+        guard let reason = environment["reason"], !reason.isEmpty else {
             throw ManagedVpncTeardownStateError.invalidField("reason")
+        }
+        if requireLifecycleReason {
+            guard reason == "connect" || reason == "disconnect" else {
+                throw ManagedVpncTeardownStateError.invalidField("reason")
+            }
         }
         guard environment.count <= 128 else {
             throw ManagedVpncTeardownStateError.unknownEnvironmentKey
@@ -84,12 +107,6 @@ public struct ManagedVpncTeardownState: Codable, Equatable, Sendable {
                 }
             }
         }
-        for (name, value) in [("defaultRouteSnapshot", defaultRouteSnapshot), ("dnsSnapshot", dnsSnapshot)] {
-            if let value, !Self.isSafeValue(value, maximum: Self.maximumSnapshotBytes) {
-                throw ManagedVpncTeardownStateError.invalidField(name)
-            }
-        }
-        return self
     }
 
     public func encodedData() throws -> Data {

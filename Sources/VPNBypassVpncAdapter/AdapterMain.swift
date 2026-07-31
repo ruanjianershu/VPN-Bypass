@@ -28,6 +28,25 @@ struct VPNBypassVpncAdapter {
         let stateURL = sessionDirectory.appendingPathComponent(sessionID + stateSuffix, isDirectory: false)
         let scriptURL = try scriptURL()
 
+        // OpenConnect invokes the vpnc-script for setup and reconnect lifecycle
+        // phases before/after the durable connect state exists. These phases
+        // must be delegated with the same bounded environment, but must not
+        // overwrite or create teardown state.
+        let transientReasons: Set<String> = ["pre-init", "attempt-reconnect", "reconnect"]
+        if let transientReason = environment["reason"], transientReasons.contains(transientReason) {
+            var transientEnvironment = environment.filter {
+                ManagedVpncTeardownState.isAllowedEnvironmentKey($0.key)
+            }
+            transientEnvironment["reason"] = transientReason
+            try ManagedVpncTeardownState.validateEnvironment(
+                transientEnvironment,
+                requireLifecycleReason: false
+            )
+            let exitCode = try invokeScript(at: scriptURL, environment: transientEnvironment)
+            guard exitCode == 0 else { throw AdapterError.scriptFailed(exitCode) }
+            return
+        }
+
         let state: ManagedVpncTeardownState
         let reason: String
         if recovery {

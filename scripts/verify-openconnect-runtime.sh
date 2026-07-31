@@ -36,6 +36,12 @@ while IFS= read -r path; do
 done < <(/usr/bin/find "$root" -type d -mindepth 1 -print)
 [[ -f "$root/manifest.json" ]] || { print -u2 "manifest missing"; exit 1; }
 
+is_system_dependency() {
+  local dependency="$1"
+  [[ "$dependency" == /usr/lib/* || "$dependency" == /System/Library/* ]] || return 1
+  [[ "$dependency" != *"//"* && "$dependency" != *"/./"* && "$dependency" != *"/../"* && "$dependency" != */. && "$dependency" != */.. ]]
+}
+
 "$PYTHON_BIN" - "$root" "$fixture" "$require_root" "$expected_arch" <<'PY'
 import hashlib,json,os,stat,subprocess,sys
 root=sys.argv[1]; fixture=sys.argv[2]=='1'; require_root=sys.argv[3]=='1'; expected_arch=sys.argv[4]
@@ -96,8 +102,10 @@ if [[ "$fixture" != 1 ]]; then
     while IFS= read -r dependency; do
       [[ -n "$dependency" ]] || continue
       basename="${dependency:t}"
+      if is_system_dependency "$dependency"; then
+        continue
+      fi
       case "$dependency" in
-        /usr/lib/*|/System/Library/*|/usr/libexec/*) ;;
         @rpath/*)
           [[ -f "$root/lib/$basename" ]] || { print -u2 "unresolved @rpath dependency: $dependency"; exit 1; }
           ;;
@@ -155,7 +163,11 @@ root=sys.argv[1]
 manifest=json.load(open(os.path.join(root,'manifest.json')))
 entries={e['path']:e for e in manifest['files']}
 dylibs={os.path.basename(path):path for path,e in entries.items() if e['kind']=='dylib' and path.startswith('lib/')}
-system_prefixes=('/usr/lib/','/System/Library/','/usr/libexec/')
+def is_system_dependency(dep):
+    components=dep.split('/')
+    return (dep.startswith('/') and len(components)>=4 and
+            components[1:3] in (['usr','lib'], ['System','Library']) and
+            all(component not in ('','.','..') for component in components[1:]))
 for path,e in entries.items():
     if e['kind'] not in ('executable','dylib'):
         continue
@@ -169,13 +181,13 @@ for path,e in entries.items():
         dep=line.strip().split(' (compatibility',1)[0]
         if not dep: continue
         actual.append(dep)
-        if dep.startswith(system_prefixes): continue
+        if is_system_dependency(dep): continue
         if not dep.startswith('@rpath/'):
             raise SystemExit(f'forbidden dependency {dep} in {path}')
         base=os.path.basename(dep)
         if base not in dylibs or not os.path.isfile(os.path.join(root,dylibs[base])):
             raise SystemExit(f'unresolved dependency {dep} in {path}')
-    declared=[d for d in (e.get('dependencies') or []) if not d.startswith(system_prefixes)]
+    declared=[d for d in (e.get('dependencies') or []) if not is_system_dependency(d)]
     for dep in declared:
         if dep not in actual:
             raise SystemExit(f'declared dependency missing from load commands: {dep} in {path}')

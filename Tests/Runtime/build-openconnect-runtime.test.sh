@@ -13,6 +13,8 @@ lockfile="$repo_root/OpenConnectRuntime/runtime-lock.json"
 [[ -f "$lockfile" ]] || { print -u2 "missing runtime lock"; exit 1; }
 
 rg -q 'MACOSX_DEPLOYMENT_TARGET=13\.0' "$build_script"
+rg -q 'OPENCONNECT_BUILD_TOOL_PATH' "$build_script"
+rg -q 'PKG_CONFIG_LIBDIR=' "$build_script"
 rg -q 'install_name_tool' "$build_script"
 rg -q 'install_name_tool.*-change' "$build_script"
 rg -q 'otool -L' "$build_script"

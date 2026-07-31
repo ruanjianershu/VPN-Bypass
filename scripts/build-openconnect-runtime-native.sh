@@ -75,7 +75,23 @@ mkdir -p "$prefix" "$stage/bin" "$stage/lib" "$stage/libexec" "$stage/etc" "$sta
 # pkg-config search path silently pull a host library into the runtime.
 unset CPATH C_INCLUDE_PATH CPLUS_INCLUDE_PATH OBJC_INCLUDE_PATH OBJCPLUS_INCLUDE_PATH
 unset LIBRARY_PATH DYLD_LIBRARY_PATH DYLD_FALLBACK_LIBRARY_PATH
-export PATH="$prefix/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+build_tool_path="${OPENCONNECT_BUILD_TOOL_PATH:-}"
+if [[ -n "$build_tool_path" ]]; then
+  IFS=: read -rA build_tool_dirs <<< "$build_tool_path"
+  for build_tool_dir in "${build_tool_dirs[@]}"; do
+    [[ -n "$build_tool_dir" && "$build_tool_dir" == /* && "$build_tool_dir" != *$'\n'* && "$build_tool_dir" != *$'\r'* ]] || {
+      print -u2 "OPENCONNECT_BUILD_TOOL_PATH must contain absolute tool directories"
+      exit 1
+    }
+  done
+  export PATH="$prefix/bin:$build_tool_path:/usr/bin:/bin:/usr/sbin:/sbin"
+else
+  export PATH="$prefix/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+fi
+command -v pkg-config >/dev/null || {
+  print -u2 "pkg-config is required; set OPENCONNECT_BUILD_TOOL_PATH to a trusted tool directory"
+  exit 1
+}
 export PKG_CONFIG_PATH="$prefix/lib/pkgconfig"
 export PKG_CONFIG_LIBDIR="$prefix/lib/pkgconfig"
 export CPPFLAGS="-I$prefix/include"
@@ -195,13 +211,21 @@ is_expected_dylib() {
   return 1
 }
 
+is_system_dependency() {
+  local dependency="$1"
+  [[ "$dependency" == /usr/lib/* || "$dependency" == /System/Library/* ]] || return 1
+  [[ "$dependency" != *"//"* && "$dependency" != *"/./"* && "$dependency" != *"/../"* && "$dependency" != */. && "$dependency" != */.. ]]
+}
+
 rewrite_dependencies() {
   local macho="$1" dependency basename
   while IFS= read -r dependency; do
     [[ -n "$dependency" ]] || continue
     basename="${dependency:t}"
+    if is_system_dependency "$dependency"; then
+      continue
+    fi
     case "$dependency" in
-      /usr/lib/*|/System/Library/*|/usr/libexec/*) continue ;;
       @rpath/*)
         is_expected_dylib "$basename" || { print -u2 "unlocked @rpath dependency $dependency in $macho"; exit 1; }
         [[ -f "$stage/lib/$basename" ]] || { print -u2 "unresolved @rpath dependency $dependency"; exit 1; }

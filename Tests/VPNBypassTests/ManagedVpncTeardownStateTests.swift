@@ -92,4 +92,21 @@ final class ManagedVpncTeardownStateTests: XCTestCase {
         XCTAssertEqual(validated.environment["VPNGATEWAY"], "192.0.2.1")
         XCTAssertEqual(validated.environment["reason"], "disconnect")
     }
+
+    func testTransientOpenConnectReasonsUseBoundedAllowlistWithoutPersistenceRequirement() {
+        for reason in ["pre-init", "attempt-reconnect", "reconnect"] {
+            XCTAssertNoThrow(try ManagedVpncTeardownState.validateEnvironment(
+                [
+                    "reason": reason,
+                    "VPNBYPASS_SESSION_ID": "session_01",
+                    "CISCO_DEF_DOMAIN": "corp.example"
+                ],
+                requireLifecycleReason: false
+            ))
+        }
+        XCTAssertThrowsError(try ManagedVpncTeardownState.validateEnvironment(
+            ["reason": "pre-init", "PASSWORD": "secret"],
+            requireLifecycleReason: false
+        ))
+    }
 }

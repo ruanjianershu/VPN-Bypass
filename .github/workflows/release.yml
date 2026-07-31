@@ -47,8 +47,11 @@ jobs:
         uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90 # v1.7.0
         with:
           xcode-version: latest-stable
+      - name: Install locked-runtime build tools
+        run: brew install pkg-config cmake
       - name: Build native runtime from lock
         run: |
+          export OPENCONNECT_BUILD_TOOL_PATH="$(brew --prefix)/bin"
           zsh scripts/build-openconnect-runtime-native.sh \
             --arch "${{ matrix.arch }}" \
             --lock OpenConnectRuntime/runtime-lock.json \
