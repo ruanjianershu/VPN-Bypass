@@ -64,15 +64,24 @@ download_locked() {
 }
 
 export MACOSX_DEPLOYMENT_TARGET=13.0
-export CFLAGS="-O2 -arch $arch -mmacosx-version-min=13.0"
-export CXXFLAGS="$CFLAGS"
-export LDFLAGS="-arch $arch -mmacosx-version-min=13.0 -Wl,-rpath,@executable_path/../lib"
-
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 prefix="$work/prefix"
 stage="$work/stage"
 mkdir -p "$prefix" "$stage/bin" "$stage/lib" "$stage/libexec" "$stage/etc" "$stage/licenses"
+
+# All configure/pkg-config probes must resolve against the throwaway prefix.
+# In particular, do not let an inherited Homebrew CPATH/LIBRARY_PATH or
+# pkg-config search path silently pull a host library into the runtime.
+unset CPATH C_INCLUDE_PATH CPLUS_INCLUDE_PATH OBJC_INCLUDE_PATH OBJCPLUS_INCLUDE_PATH
+unset LIBRARY_PATH DYLD_LIBRARY_PATH DYLD_FALLBACK_LIBRARY_PATH
+export PATH="$prefix/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+export PKG_CONFIG_PATH="$prefix/lib/pkgconfig"
+export PKG_CONFIG_LIBDIR="$prefix/lib/pkgconfig"
+export CPPFLAGS="-I$prefix/include"
+export CFLAGS="-O2 -arch $arch -mmacosx-version-min=13.0 -I$prefix/include"
+export CXXFLAGS="$CFLAGS"
+export LDFLAGS="-L$prefix/lib -arch $arch -mmacosx-version-min=13.0 -Wl,-rpath,@executable_path/../lib"
 
 build_archive() {
   local name="$1" url="$2" sha="$3"
@@ -143,6 +152,12 @@ PY
 )"
 cp "$(download_locked ca-certificates "$cert_url" "$cert_sha")" "$stage/etc/ca-bundle.pem"
 chmod 444 "$stage/etc/ca-bundle.pem"
+
+# Keep the complete legal notice files for every locked input in the runtime,
+# not only OpenConnect's top-level COPYING file.  The extractor is deliberately
+# fail-closed for malformed archives and never synthesizes a license fallback.
+"$PYTHON_BIN" "$repo_root/scripts/extract-openconnect-license-texts.py" \
+  "$lockfile" "$cache" "$stage/licenses"
 cp -R "$openconnect_source/COPYING" "$stage/licenses/OpenConnect-LICENSE" 2>/dev/null || true
 [[ -f "$stage/licenses/OpenConnect-LICENSE" ]] || { print -u2 "OpenConnect source is missing its license text"; exit 1; }
 chmod 444 "$stage/licenses/OpenConnect-LICENSE"
@@ -209,10 +224,8 @@ for macho in "$stage/bin/openconnect" "$stage/lib"/*.dylib(N); do
     if [[ "$macho" == *.dylib ]]; then
       install_name_tool -id "@rpath/${macho:t}" "$macho"
     fi
-    lipo_info="$(lipo -info "$macho")"
-    [[ "$lipo_info" == *"$arch"* ]] || { print -u2 "wrong native architecture: $macho"; exit 1; }
-    other_arch="x86_64"; [[ "$arch" == x86_64 ]] && other_arch="arm64"
-    [[ "$lipo_info" != *"$other_arch"* ]] || { print -u2 "native payload contains unexpected architecture: $macho"; exit 1; }
+    actual_arches="$(lipo -archs "$macho" 2>/dev/null || true)"
+    [[ "$actual_arches" == "$arch" ]] || { print -u2 "wrong or unexpected native architecture set: $macho"; exit 1; }
     codesign --force --sign - "$macho"
     minos="$(vtool -show-build "$macho" | awk '/minos/{print $2; exit}')"
     "$PYTHON_BIN" - "$minos" <<'PY' || { print -u2 "runtime Mach-O deployment target is above macOS 13: $macho"; exit 1; }

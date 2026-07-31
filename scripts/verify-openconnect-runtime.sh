@@ -121,17 +121,19 @@ except Exception:
 raise SystemExit(0 if (major, minor) <= (13, 0) else 1)
 PY
     done
-    lipo_info="$(lipo -info "$path")"
-    if [[ -n "$expected_arch" ]]; then
-      [[ "$lipo_info" == *"$expected_arch"* ]] || { print -u2 "wrong architecture: $path"; exit 1; }
-      other_arch="x86_64"; [[ "$expected_arch" == x86_64 ]] && other_arch="arm64"
-      [[ "$lipo_info" != *"$other_arch"* ]] || { print -u2 "native payload unexpectedly contains $other_arch: $path"; exit 1; }
-    else
-      [[ "$lipo_info" == *arm64* && "$lipo_info" == *x86_64* ]] || { print -u2 "runtime is not universal: $path"; exit 1; }
-    fi
+    actual_arches="$(lipo -archs "$path" 2>/dev/null || true)"
+    [[ -n "$actual_arches" ]] || { print -u2 "cannot read exact architectures: $path"; exit 1; }
+    "$PYTHON_BIN" - "$actual_arches" "$expected_arch" <<'PY' || { print -u2 "wrong or unexpected architecture set: $path"; exit 1; }
+import sys
+actual = tuple(sorted(sys.argv[1].split()))
+expected = tuple(sorted((sys.argv[2],) if sys.argv[2] else ("arm64", "x86_64")))
+raise SystemExit(0 if actual == expected else 1)
+PY
+    rpaths="$(otool -l "$path" | awk '/LC_RPATH/{seen=1;next} seen && /path/{print $2;seen=0}')"
     if [[ "$path" == "$root/bin/openconnect" ]]; then
-      rpaths="$(otool -l "$path" | awk '/LC_RPATH/{seen=1;next} seen && /path/{print $2;seen=0}')"
       [[ "$rpaths" == '@executable_path/../lib' ]] || { print -u2 "unexpected executable rpath"; exit 1; }
+    else
+      [[ -z "$rpaths" ]] || { print -u2 "unexpected rpath outside bin/openconnect: $path"; exit 1; }
     fi
   done
   "$PYTHON_BIN" - "$root" <<'PY'

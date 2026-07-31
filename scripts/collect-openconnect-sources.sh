@@ -35,6 +35,9 @@ cp "$lock" "$bundle/VPN-Bypass-$version-openconnect-sources/"
 cp -R "$source_root/." "$bundle/VPN-Bypass-$version-openconnect-sources/sources/"
 cp "$repo_root/scripts/build-openconnect-runtime-native.sh" "$repo_root/scripts/merge-openconnect-runtime.sh" "$repo_root/scripts/verify-openconnect-runtime.sh" "$repo_root/scripts/collect-openconnect-sources.sh" "$bundle/VPN-Bypass-$version-openconnect-sources/"
 cp "$repo_root/ThirdParty/OpenConnect/NOTICE.md" "$bundle/VPN-Bypass-$version-openconnect-sources/"
+"$PYTHON_BIN" "$repo_root/scripts/extract-openconnect-license-texts.py" \
+  "$lock" "$source_root" "$bundle/VPN-Bypass-$version-openconnect-sources/license-texts"
+cp "$repo_root/scripts/extract-openconnect-license-texts.py" "$bundle/VPN-Bypass-$version-openconnect-sources/"
 tar -cJf "$output/VPN-Bypass-$version-openconnect-sources.tar.xz" -C "$bundle" "VPN-Bypass-$version-openconnect-sources"
 "$PYTHON_BIN" - "$lock" "$output/VPN-Bypass-$version-runtime.spdx.json" "$version" <<'PY'
 import json,sys

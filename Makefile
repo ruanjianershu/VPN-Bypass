@@ -26,6 +26,9 @@ verify-runtime-native:
 	  --expected-arch "$$(uname -m)"
 
 runtime-universal: build
+	@test -d .build/openconnect-runtime/native-arm64 || (echo "missing native-arm64 runtime; run the arm64 native gate or download the CI artifact"; exit 1)
+	@test -d .build/openconnect-runtime/native-x86_64 || (echo "missing native-x86_64 runtime; run the x86_64 native gate or download the CI artifact"; exit 1)
+	@test -f .build/apple/Products/Release/VPNBypassVpncAdapter || (echo "missing universal VPNBypassVpncAdapter"; exit 1)
 	zsh scripts/merge-openconnect-runtime.sh \
 	  --arm64 .build/openconnect-runtime/native-arm64 \
 	  --x86_64 .build/openconnect-runtime/native-x86_64 \
