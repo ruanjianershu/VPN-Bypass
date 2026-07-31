@@ -16,6 +16,17 @@ import XCTest
 /// the fragility of resolving the bundled helper's plist path at runtime.
 final class HelperVersionDriftTests: XCTestCase {
 
+    func testRouteOwnershipCoordinationForcesHelperUpgrade() throws {
+        let plistURL = try Self.helperInfoPlistURL()
+        let data = try Data(contentsOf: plistURL)
+        let plist = try PropertyListSerialization.propertyList(from: data, options: [], format: nil)
+        let dict = try XCTUnwrap(plist as? [String: Any], "Helper/Info.plist is not a dictionary")
+
+        XCTAssertEqual(HelperConstants.helperVersion, "1.11.0")
+        XCTAssertEqual(dict["CFBundleShortVersionString"] as? String, "1.11.0")
+        XCTAssertEqual(dict["CFBundleVersion"] as? String, "9")
+    }
+
     func testHelperConstantMatchesHelperInfoPlist() throws {
         let plistURL = try Self.helperInfoPlistURL()
         let data = try Data(contentsOf: plistURL)

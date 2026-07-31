@@ -199,11 +199,13 @@ struct HelperConstants {
     // self-heals a missing/stale pin by reinstalling. Bumped from 1.7.0 so existing
     // (possibly pin-less, identifier-only) helpers detect the mismatch and reinstall to
     // the fail-closed + guaranteed-pin build.
+    // 1.11.0: all legacy and suffix-DNS route mutations coordinate ownership, so an
+    // installed helper cannot let an old suffix lease delete a subsequently rewritten route.
     // 1.10.0: suffix DNS prepares host routes without replacing another owner’s route.
     // 1.9.0: helper owns scoped /etc/resolver files for suffix-direct DNS,
     // validates every suffix again at the privilege boundary, and removes only
     // files carrying its exact marker.
-    static let helperVersion = "1.10.0"
+    static let helperVersion = "1.11.0"
     static let bundleID = "com.geiserx.vpnbypass.helper"
     static let hostMarkerStart = "# VPN-BYPASS-MANAGED - START"
     static let hostMarkerEnd = "# VPN-BYPASS-MANAGED - END"
