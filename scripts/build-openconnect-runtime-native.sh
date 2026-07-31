@@ -144,7 +144,7 @@ PY
 cp "$(download_locked ca-certificates "$cert_url" "$cert_sha")" "$stage/etc/ca-bundle.pem"
 chmod 444 "$stage/etc/ca-bundle.pem"
 cp -R "$openconnect_source/COPYING" "$stage/licenses/OpenConnect-LICENSE" 2>/dev/null || true
-[[ -f "$stage/licenses/OpenConnect-LICENSE" ]] || print -rn -- "OpenConnect 9.21\n" > "$stage/licenses/OpenConnect-LICENSE"
+[[ -f "$stage/licenses/OpenConnect-LICENSE" ]] || { print -u2 "OpenConnect source is missing its license text"; exit 1; }
 chmod 444 "$stage/licenses/OpenConnect-LICENSE"
 
 cp "$prefix/bin/openconnect" "$stage/bin/openconnect"
@@ -228,6 +228,30 @@ PY
     fi
   fi
 done
+
+"$PYTHON_BIN" - "$stage" "$arch" <<'PY'
+import hashlib, json, os, stat, subprocess, sys
+root, arch = sys.argv[1], sys.argv[2]
+files=[]
+for directory, _, names in os.walk(root):
+  for name in sorted(names):
+    path=os.path.join(directory,name); rel=os.path.relpath(path,root)
+    if rel == 'manifest.json': continue
+    if rel == 'bin/openconnect': kind='executable'; architectures=[arch]; install=None
+    elif rel.startswith('lib/') and rel.endswith('.dylib'): kind='dylib'; architectures=[arch]; install='@rpath/'+name
+    elif rel == 'libexec/vpnc-script': kind='script'; architectures=None; install=None
+    elif rel.startswith('etc/'): kind='certificate'; architectures=None; install=None
+    else: kind='notice'; architectures=None; install=None
+    dependencies=None
+    if kind in ('executable','dylib'):
+      try:
+        dependencies=[line.strip().split(' (compatibility',1)[0] for line in subprocess.check_output(['otool','-L',path],text=True).splitlines()[1:] if line.strip()]
+      except Exception:
+        dependencies=[]
+    files.append({'path':rel,'kind':kind,'sha256':hashlib.sha256(open(path,'rb').read()).hexdigest(),'mode':stat.S_IMODE(os.stat(path).st_mode),'architectures':architectures,'installName':install,'dependencies':dependencies})
+json.dump({'version':1,'openConnectVersion':'9.21','architectures':[arch],'files':sorted(files,key=lambda x:x['path'])},open(os.path.join(root,'manifest.json'),'w'),sort_keys=True,indent=2)
+PY
+chmod 444 "$stage/manifest.json"
 
 rm -rf "$output"
 mkdir -p "$output"

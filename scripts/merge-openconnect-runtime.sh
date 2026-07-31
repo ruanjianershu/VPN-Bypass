@@ -19,7 +19,7 @@ PYTHON_BIN="${PYTHON_BIN:-/usr/bin/python3}"
 
 allowed_path() {
   case "$1" in
-    bin/openconnect|libexec/vpnc-script|etc/ca-bundle.pem|licenses/*|notices/*|lib/*.dylib) return 0 ;;
+    manifest.json|bin/openconnect|libexec/vpnc-script|etc/ca-bundle.pem|licenses/*|notices/*|lib/*.dylib) return 0 ;;
     *) return 1 ;;
   esac
 }
@@ -41,9 +41,13 @@ tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/bin" "$tmp/lib" "$tmp/libexec" "$tmp/etc" "$tmp/licenses" "$tmp/notices"
 
 paths=()
-while IFS= read -r path; do paths+=("${path#$arm64/}"); done < <(/usr/bin/find "$arm64" -type f -print)
+while IFS= read -r path; do
+  [[ "${path#$arm64/}" == manifest.json ]] && continue
+  paths+=("${path#$arm64/}")
+done < <(/usr/bin/find "$arm64" -type f -print)
 while IFS= read -r path; do
   rel="${path#$x86_64/}"
+  [[ "$rel" == manifest.json ]] && continue
   if (( ${paths[(I)$rel]} == 0 )); then paths+=("$rel"); fi
 done < <(/usr/bin/find "$x86_64" -type f -print)
 for rel in "${paths[@]}"; do

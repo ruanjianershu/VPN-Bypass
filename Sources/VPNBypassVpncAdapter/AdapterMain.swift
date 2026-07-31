@@ -121,6 +121,14 @@ struct VPNBypassVpncAdapter {
         }
         let script = URL(fileURLWithPath: installedRuntimeRoot, isDirectory: true)
             .appendingPathComponent("libexec/vpnc-script")
+        var libexecInfo = stat()
+        let libexecPath = script.deletingLastPathComponent().path
+        guard lstat(libexecPath, &libexecInfo) == 0,
+              (libexecInfo.st_mode & S_IFMT) == S_IFDIR,
+              libexecInfo.st_uid == 0,
+              (libexecInfo.st_mode & 0o022) == 0 else {
+            throw AdapterError.invalidScript
+        }
         var info = stat()
         guard lstat(script.path, &info) == 0,
               (info.st_mode & S_IFMT) == S_IFREG,

@@ -17,8 +17,6 @@ public struct ManagedVpncTeardownState: Codable, Equatable, Sendable {
         "interface",
         "TUNDEV",
         "VPNPID",
-        "DEFAULT_ROUTE_FILE",
-        "RESOLV_CONF_BACKUP",
         "VPN_GATEWAY",
         "VPNGATEWAY",
         "VPN_SERVER",
@@ -149,7 +147,7 @@ public struct ManagedVpncTeardownState: Codable, Equatable, Sendable {
         let dynamicFields: Set<String> = ["ADDR", "MASK", "MASKLEN", "NETMASK", "NETMASKLEN", "NETWORK", "PREFIX", "PROTOCOL", "SPORT", "DPORT"]
         guard let index = parts.firstIndex(of: "INC") ?? parts.firstIndex(of: "EXC") else { return false }
         guard index >= 2, index + 3 == parts.count,
-              parts[index + 1].allSatisfy({ $0.isNumber }),
+              parts[index + 1].allSatisfy({ $0.isASCII && $0.isNumber }),
               dynamicFields.contains(parts[index + 2]) else { return false }
         let prefix = parts[0...index].joined(separator: "_")
         return prefix == "CISCO_SPLIT_INC" || prefix == "CISCO_SPLIT_EXC" ||

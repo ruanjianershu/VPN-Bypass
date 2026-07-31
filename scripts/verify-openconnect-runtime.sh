@@ -36,12 +36,12 @@ while IFS= read -r path; do
 done < <(/usr/bin/find "$root" -type d -mindepth 1 -print)
 [[ -f "$root/manifest.json" ]] || { print -u2 "manifest missing"; exit 1; }
 
-"$PYTHON_BIN" - "$root" "$fixture" "$require_root" <<'PY'
+"$PYTHON_BIN" - "$root" "$fixture" "$require_root" "$expected_arch" <<'PY'
 import hashlib,json,os,stat,sys
-root=sys.argv[1]; fixture=sys.argv[2]=='1'; require_root=sys.argv[3]=='1'
+root=sys.argv[1]; fixture=sys.argv[2]=='1'; require_root=sys.argv[3]=='1'; expected_arch=sys.argv[4]
 manifest=json.load(open(os.path.join(root,'manifest.json')))
 assert manifest.get('version')==1 and manifest.get('openConnectVersion')
-assert manifest.get('architectures')==['arm64','x86_64']
+assert manifest.get('architectures')==([expected_arch] if expected_arch else ['arm64','x86_64'])
 entries=manifest.get('files'); assert isinstance(entries,list) and entries
 paths=set()
 for e in entries:
@@ -52,9 +52,10 @@ for e in entries:
   mode=stat.S_IMODE(os.stat(full).st_mode); assert mode==e.get('mode') and mode&0o022==0, p
   if require_root: assert os.stat(full).st_uid==0 and os.stat(full).st_gid==0, p
   assert hashlib.sha256(open(full,'rb').read()).hexdigest()==e['sha256'], p
-  if e['kind'] in ('executable','dylib'): assert e.get('architectures')==['arm64','x86_64']
+  if e['kind'] in ('executable','dylib'): assert e.get('architectures')==([expected_arch] if expected_arch else ['arm64','x86_64'])
   else: assert e.get('architectures') is None
-required={'bin/openconnect','libexec/vpn-bypass-vpnc-adapter','libexec/vpnc-script','etc/ca-bundle.pem'}
+required={'bin/openconnect','libexec/vpnc-script','etc/ca-bundle.pem'}
+if not expected_arch: required.add('libexec/vpn-bypass-vpnc-adapter')
 assert required.issubset(paths)
 assert any(e['kind']=='dylib' and e['path'].startswith('lib/') for e in entries)
 assert any(e['kind']=='notice' and (e['path'].startswith('licenses/') or e['path'].startswith('notices/')) for e in entries)
