@@ -599,6 +599,50 @@ final class HelperManager: ObservableObject {
         return result
     }
 
+    func prepareSuffixRoute(destination: String, gateway: String, ownerToken: String) async -> (preparation: SuffixRoutePreparation, error: String?) {
+        guard helperState.isReady else {
+            return (.conflict, "Helper not ready (\(helperState.statusText))")
+        }
+        let connection = getOrCreateConnection()
+        let fallback: (Int, String?) = (SuffixRoutePreparation.conflict.rawValue, "XPC timeout after \(Int(xpcTimeout))s")
+        let result = await withXPCDeadline(seconds: xpcTimeout, fallback: fallback) { once in
+            let proxy = connection.remoteObjectProxyWithErrorHandler { error in
+                once.complete((SuffixRoutePreparation.conflict.rawValue, "XPC error: \(error.localizedDescription)"))
+            } as? HelperProtocol
+            guard let helper = proxy else {
+                once.complete((SuffixRoutePreparation.conflict.rawValue, "Failed to create XPC proxy"))
+                return
+            }
+            helper.prepareSuffixRoute(destination: destination, gateway: gateway, ownerToken: ownerToken) { rawValue, error in
+                once.complete((rawValue, error))
+            }
+        }
+        if result == fallback { dropXPCConnection() }
+        return (SuffixRoutePreparation(rawValue: result.0) ?? .conflict, result.1)
+    }
+
+    func releaseSuffixRoute(destination: String, gateway: String, ownerToken: String) async -> (success: Bool, error: String?) {
+        guard helperState.isReady else {
+            return (false, "Helper not ready (\(helperState.statusText))")
+        }
+        let connection = getOrCreateConnection()
+        let fallback: (Bool, String?) = (false, "XPC timeout after \(Int(xpcTimeout))s")
+        let result = await withXPCDeadline(seconds: xpcTimeout, fallback: fallback) { once in
+            let proxy = connection.remoteObjectProxyWithErrorHandler { error in
+                once.complete((false, "XPC error: \(error.localizedDescription)"))
+            } as? HelperProtocol
+            guard let helper = proxy else {
+                once.complete((false, "Failed to create XPC proxy"))
+                return
+            }
+            helper.releaseSuffixRoute(destination: destination, gateway: gateway, ownerToken: ownerToken) { success, error in
+                once.complete((success, error))
+            }
+        }
+        if result == fallback { dropXPCConnection() }
+        return result
+    }
+
     func removeRoute(destination: String) async -> (success: Bool, error: String?) {
         guard helperState.isReady else {
             return (false, "Helper not ready (\(helperState.statusText))")

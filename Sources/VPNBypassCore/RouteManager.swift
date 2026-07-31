@@ -62,7 +62,12 @@ final class RouteManager: ObservableObject {
     private var lastTailscaleSelfFingerprint: String?
     private var suffixDNSProxy: SuffixDNSProxy?
     private var suffixDNSState: SuffixDNSLifecyclePlanner.State?
-    private var suffixDNSUpstreamRoutes: Set<String> = []
+    private struct SuffixDNSOwnedRoute: Hashable {
+        let destination: String
+        let gateway: String
+        let ownerToken: String
+    }
+    private var suffixDNSOwnedRoutes: Set<SuffixDNSOwnedRoute> = []
     private var suffixDNSSessionID: UUID?
     private var suffixDNSAliases: Set<String> = []
     private var suffixDNSCleanupComplete = false
@@ -3485,16 +3490,21 @@ final class RouteManager: ObservableObject {
 
         await stopSuffixDNS()
 
+        let sessionID = UUID()
+        let ownerToken = sessionID.uuidString
         var usableUpstreams: [String] = []
-        var ownedUpstreamRoutes: Set<String> = []
+        var ownedUpstreamRoutes: Set<SuffixDNSOwnedRoute> = []
         for server in desired.upstreamServers {
-            let result = await HelperManager.shared.addRoute(
+            let result = await HelperManager.shared.prepareSuffixRoute(
                 destination: server,
-                gateway: desired.localGateway
+                gateway: desired.localGateway,
+                ownerToken: ownerToken
             )
-            if result.success {
+            if result.preparation != .conflict {
                 usableUpstreams.append(server)
-                ownedUpstreamRoutes.insert(server)
+                if result.preparation == .owned {
+                    ownedUpstreamRoutes.insert(SuffixDNSOwnedRoute(destination: server, gateway: desired.localGateway, ownerToken: ownerToken))
+                }
             } else {
                 log(.warning, "Suffix DNS upstream \(server) could not be routed direct: \(result.error ?? "unknown")")
             }
@@ -3506,27 +3516,31 @@ final class RouteManager: ObservableObject {
 
         let gateway = desired.localGateway
         let activeUpstreams = usableUpstreams
-        let sessionID = UUID()
         let handler = SuffixDNSRequestHandler(
             suffixes: desired.suffixes,
             exchange: { query in
                 try await DNSUpstreamClient.exchange(query: query, servers: activeUpstreams)
             },
             installRoute: { address, _ in
-                let result = await HelperManager.shared.addRoute(
+                let result = await HelperManager.shared.prepareSuffixRoute(
                     destination: address,
-                    gateway: gateway
+                    gateway: gateway,
+                    ownerToken: ownerToken
                 )
-                if !result.success {
+                if result.preparation == .conflict {
                     await RouteManager.shared.log(
                         .warning,
                         "Suffix DNS route failed for \(address): \(result.error ?? "unknown")"
                     )
                 }
-                return result.success
+                return result.preparation
             },
             removeRoute: { address in
-                let result = await HelperManager.shared.removeRoute(destination: address)
+                let result = await HelperManager.shared.releaseSuffixRoute(
+                    destination: address,
+                    gateway: gateway,
+                    ownerToken: ownerToken
+                )
                 if !result.success {
                     await RouteManager.shared.log(
                         .warning,
@@ -3549,13 +3563,11 @@ final class RouteManager: ObservableObject {
         } catch {
             log(.error, "Suffix DNS listener failed to start: \(error.localizedDescription)")
             let failedDynamicRoutes = await proxy.stop()
-            let cleanupTargets = ownedUpstreamRoutes.union(failedDynamicRoutes)
-            if !cleanupTargets.isEmpty {
-                let cleanup = await HelperManager.shared.removeRoutesBatch(
-                    destinations: Array(cleanupTargets)
-                )
-                suffixDNSUpstreamRoutes.formUnion(cleanup.failedDestinations)
-            }
+            suffixDNSOwnedRoutes.formUnion(ownedUpstreamRoutes)
+            suffixDNSOwnedRoutes.formUnion(failedDynamicRoutes.map {
+                SuffixDNSOwnedRoute(destination: $0, gateway: gateway, ownerToken: ownerToken)
+            })
+            await releaseOwnedSuffixRoutes()
             return
         }
 
@@ -3563,13 +3575,11 @@ final class RouteManager: ObservableObject {
         guard sync.success else {
             log(.error, "Scoped resolver setup failed: \(sync.error ?? "unknown")")
             let failedDynamicRoutes = await proxy.stop()
-            let cleanupTargets = ownedUpstreamRoutes.union(failedDynamicRoutes)
-            if !cleanupTargets.isEmpty {
-                let cleanup = await HelperManager.shared.removeRoutesBatch(
-                    destinations: Array(cleanupTargets)
-                )
-                suffixDNSUpstreamRoutes.formUnion(cleanup.failedDestinations)
-            }
+            suffixDNSOwnedRoutes.formUnion(ownedUpstreamRoutes)
+            suffixDNSOwnedRoutes.formUnion(failedDynamicRoutes.map {
+                SuffixDNSOwnedRoute(destination: $0, gateway: gateway, ownerToken: ownerToken)
+            })
+            await releaseOwnedSuffixRoutes()
             return
         }
 
@@ -3577,7 +3587,7 @@ final class RouteManager: ObservableObject {
         suffixDNSState = desired
         suffixDNSSessionID = sessionID
         suffixDNSAliases.removeAll()
-        suffixDNSUpstreamRoutes.formUnion(ownedUpstreamRoutes)
+        suffixDNSOwnedRoutes.formUnion(ownedUpstreamRoutes)
         suffixDNSCleanupComplete = false
         suffixDNSActive = true
         suffixDNSRuleCount = desired.suffixes.count
@@ -3587,8 +3597,9 @@ final class RouteManager: ObservableObject {
     private func stopSuffixDNS() async {
         let hadActiveState = suffixDNSProxy != nil
             || suffixDNSState != nil
-            || !suffixDNSUpstreamRoutes.isEmpty
+            || !suffixDNSOwnedRoutes.isEmpty
 
+        let sessionID = suffixDNSSessionID
         suffixDNSSessionID = nil
         suffixDNSAliases.removeAll()
         if hadActiveState || !suffixDNSCleanupComplete {
@@ -3600,28 +3611,41 @@ final class RouteManager: ObservableObject {
         }
 
         let proxy = suffixDNSProxy
+        let state = suffixDNSState
         suffixDNSProxy = nil
         suffixDNSState = nil
         if let proxy {
             let failedDynamicRoutes = await proxy.stop()
-            suffixDNSUpstreamRoutes.formUnion(failedDynamicRoutes)
+            if let sessionID {
+                suffixDNSOwnedRoutes.formUnion(failedDynamicRoutes.map {
+                    SuffixDNSOwnedRoute(destination: $0, gateway: state?.localGateway ?? localGateway ?? "", ownerToken: sessionID.uuidString)
+                })
+            }
         }
 
-        if !suffixDNSUpstreamRoutes.isEmpty {
-            let result = await HelperManager.shared.removeRoutesBatch(
-                destinations: Array(suffixDNSUpstreamRoutes)
-            )
-            if result.failureCount > 0 {
-                log(.warning, "Suffix DNS upstream route cleanup left \(result.failureCount) route(s)")
-            }
-            suffixDNSUpstreamRoutes = Set(result.failedDestinations)
-        }
+        await releaseOwnedSuffixRoutes()
 
         if hadActiveState {
             log(.info, "Suffix DNS direct routing stopped")
         }
         suffixDNSActive = false
         suffixDNSRuleCount = 0
+    }
+
+    private func releaseOwnedSuffixRoutes() async {
+        var retry: Set<SuffixDNSOwnedRoute> = []
+        for route in suffixDNSOwnedRoutes {
+            let result = await HelperManager.shared.releaseSuffixRoute(
+                destination: route.destination,
+                gateway: route.gateway,
+                ownerToken: route.ownerToken
+            )
+            if !result.success {
+                retry.insert(route)
+                log(.warning, "Suffix DNS route cleanup failed for \(route.destination): \(result.error ?? "unknown")")
+            }
+        }
+        suffixDNSOwnedRoutes = retry
     }
 
     private func registerSuffixDNSAliases(

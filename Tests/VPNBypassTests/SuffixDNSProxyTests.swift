@@ -171,7 +171,7 @@ final class SuffixDNSProxyTests: XCTestCase {
         XCTAssertEqual(count, 0)
     }
 
-    func testRouteFailureReturnsUpstreamAnswerAndRetriesLater() async {
+    func testRouteFailureReturnsSERVFAILWithoutAAnswerAndRetriesLater() async {
         let attempts = Counter()
         let exchange = makeExchange(
             name: "api.example.com",
@@ -188,14 +188,208 @@ final class SuffixDNSProxyTests: XCTestCase {
             removeRoute: { _ in true }
         )
         let query = makeQuery(name: "api.example.com")
-        let expected = try! await exchange(query)
-
         let first = await handler.handle(query)
         let second = await handler.handle(query)
         let attemptCount = await attempts.value()
-        XCTAssertEqual(first, expected)
-        XCTAssertEqual(second, expected)
+        XCTAssertEqual(first[3] & 0x0F, 2)
+        XCTAssertEqual(second[3] & 0x0F, 2)
+        XCTAssertEqual(answerCount(in: first), 0)
+        XCTAssertEqual(answerCount(in: second), 0)
         XCTAssertEqual(attemptCount, 2)
+    }
+
+    func testMatchingSuffixAAAAQueryReturnsNoDataWithoutRouting() async {
+        let attempts = Counter()
+        let handler = SuffixDNSRequestHandler(
+            suffixes: ["example.com"],
+            exchange: { query in self.makeAAAAResponse(for: query) },
+            installRoute: { _, _ in
+                await attempts.increment()
+                return true
+            },
+            removeRoute: { _ in true }
+        )
+
+        let query = makeQuery(name: "api.example.com", type: 28)
+        let response = await handler.handle(query)
+
+        XCTAssertEqual(response[3] & 0x0F, 0)
+        XCTAssertEqual(answerCount(in: response), 0)
+        XCTAssertEqual(try? DNSPacket.firstQuestion(in: response), try? DNSPacket.firstQuestion(in: query))
+        let attemptCount = await attempts.value()
+        XCTAssertEqual(attemptCount, 0)
+    }
+
+    func testUnrelatedAAnswerIsNotRouted() async {
+        let attempts = Counter()
+        let handler = SuffixDNSRequestHandler(
+            suffixes: ["example.com"],
+            exchange: { _ in
+                self.makeResponse(
+                    question: "api.example.com",
+                    records: [.a(owner: "unrelated.example.net", address: [192, 0, 2, 44])]
+                )
+            },
+            installRoute: { _, _ in
+                await attempts.increment()
+                return true
+            },
+            removeRoute: { _ in true }
+        )
+
+        _ = await handler.handle(makeQuery(name: "api.example.com"))
+
+        let attemptCount = await attempts.value()
+        XCTAssertEqual(attemptCount, 0)
+    }
+
+    func testUnrelatedCNAMEIsNotRegistered() async {
+        let aliases = EventLog()
+        let handler = SuffixDNSRequestHandler(
+            suffixes: ["example.com"],
+            exchange: { _ in
+                self.makeResponse(
+                    question: "api.example.com",
+                    records: [.cname(owner: "unrelated.example.net", target: "edge.example.net")]
+                )
+            },
+            installRoute: { _, _ in true },
+            removeRoute: { _ in true },
+            registerAliases: { values in
+                await aliases.append(values.joined(separator: ","))
+                return true
+            }
+        )
+
+        _ = await handler.handle(makeQuery(name: "api.example.com"))
+
+        let registrations = await aliases.snapshot()
+        XCTAssertEqual(registrations, [])
+    }
+
+    func testCNAMECycleReturnsSERVFAILWithoutRouteOrAliasRegistration() async {
+        let routes = Counter()
+        let aliases = EventLog()
+        let handler = SuffixDNSRequestHandler(
+            suffixes: ["example.com"],
+            exchange: { _ in
+                self.makeResponse(
+                    question: "api.example.com",
+                    records: [
+                        .cname(owner: "api.example.com", target: "edge.example.net"),
+                        .cname(owner: "edge.example.net", target: "api.example.com")
+                    ]
+                )
+            },
+            installRoute: { _, _ in
+                await routes.increment()
+                return true
+            },
+            removeRoute: { _ in true },
+            registerAliases: { values in
+                await aliases.append(values.joined(separator: ","))
+                return true
+            }
+        )
+
+        let response = await handler.handle(makeQuery(name: "api.example.com"))
+
+        XCTAssertEqual(response[3] & 0x0F, 2)
+        let routeCount = await routes.value()
+        let registrations = await aliases.snapshot()
+        XCTAssertEqual(routeCount, 0)
+        XCTAssertEqual(registrations, [])
+    }
+
+    func testExistingRoutesAreNeverReleasedAfterSuffixInstallRefusal() async {
+        let removed = EventLog()
+        for existingGateway in ["192.168.1.1", "10.0.0.1"] {
+            let handler = SuffixDNSRequestHandler(
+                suffixes: ["example.com"],
+                exchange: makeExchange(
+                    name: "api.example.com",
+                    address: [198, 51, 100, 9],
+                    ttl: 60
+                ),
+                installRoute: { _, _ in
+                    // The helper reports an existing route (whether direct or VPN) as
+                    // unowned; it must neither be replaced nor removed by suffix cleanup.
+                    _ = existingGateway
+                    return false
+                },
+                removeRoute: { address in
+                    await removed.append(address)
+                    return true
+                }
+            )
+
+            let response = await handler.handle(makeQuery(name: "api.example.com"))
+            XCTAssertEqual(response[3] & 0x0F, 2)
+            let failedStops = await handler.stop()
+            XCTAssertEqual(failedStops, [])
+        }
+
+        let removedRoutes = await removed.snapshot()
+        XCTAssertEqual(removedRoutes, [])
+    }
+
+    func testBorrowedDynamicRouteIsUsableButNeverReleased() async {
+        let removed = EventLog()
+        let handler = SuffixDNSRequestHandler(
+            suffixes: ["example.com"],
+            exchange: makeExchange(
+                name: "api.example.com",
+                address: [198, 51, 100, 9],
+                ttl: 60
+            ),
+            installRoute: { _, _ in .borrowed },
+            removeRoute: { address in
+                await removed.append(address)
+                return true
+            }
+        )
+
+        let response = await handler.handle(makeQuery(name: "api.example.com"))
+        let failedStops = await handler.stop()
+
+        XCTAssertEqual(response[3] & 0x0F, 0)
+        XCTAssertEqual(failedStops, [])
+        let removedRoutes = await removed.snapshot()
+        XCTAssertEqual(removedRoutes, [])
+    }
+
+    func testCNAMEChainRoutesOnlyTheFinalOwnerARecord() async {
+        let routes = EventLog()
+        let aliases = EventLog()
+        let handler = SuffixDNSRequestHandler(
+            suffixes: ["example.com"],
+            exchange: { _ in
+                self.makeResponse(
+                    question: "api.example.com",
+                    records: [
+                        .cname(owner: "api.example.com", target: "edge.example.net"),
+                        .a(owner: "edge.example.net", address: [198, 51, 100, 9]),
+                        .a(owner: "unrelated.example.net", address: [203, 0, 113, 44])
+                    ]
+                )
+            },
+            installRoute: { address, _ in
+                await routes.append(address)
+                return true
+            },
+            removeRoute: { _ in true },
+            registerAliases: { values in
+                await aliases.append(values.joined(separator: ","))
+                return true
+            }
+        )
+
+        _ = await handler.handle(makeQuery(name: "api.example.com"))
+
+        let installedRoutes = await routes.snapshot()
+        let registrations = await aliases.snapshot()
+        XCTAssertEqual(installedRoutes, ["198.51.100.9"])
+        XCTAssertEqual(registrations, ["edge.example.net"])
     }
 
     func testSuccessfulRouteIsDeduplicatedForItsTTLLease() async {
@@ -352,7 +546,7 @@ final class SuffixDNSProxyTests: XCTestCase {
         { _ in self.makeResponse(name: name, address: address, ttl: ttl) }
     }
 
-    private func makeQuery(name: String) -> Data {
+    private func makeQuery(name: String, type: UInt16 = 1) -> Data {
         var packet = Data()
         appendUInt16(0x1234, to: &packet)
         appendUInt16(0x0100, to: &packet)
@@ -361,7 +555,7 @@ final class SuffixDNSProxyTests: XCTestCase {
         appendUInt16(0, to: &packet)
         appendUInt16(0, to: &packet)
         appendName(name, to: &packet)
-        appendUInt16(1, to: &packet)
+        appendUInt16(type, to: &packet)
         appendUInt16(1, to: &packet)
         return packet
     }
@@ -425,6 +619,68 @@ final class SuffixDNSProxyTests: XCTestCase {
         appendUInt16(4, to: &response)
         response.append(contentsOf: address)
         return response
+    }
+
+    private enum TestRecord {
+        case a(owner: String, address: [UInt8], ttl: UInt32 = 60)
+        case cname(owner: String, target: String, ttl: UInt32 = 60)
+    }
+
+    private func makeResponse(question: String, records: [TestRecord]) -> Data {
+        var packet = Data()
+        appendUInt16(0x1234, to: &packet)
+        appendUInt16(0x8180, to: &packet)
+        appendUInt16(1, to: &packet)
+        appendUInt16(UInt16(records.count), to: &packet)
+        appendUInt16(0, to: &packet)
+        appendUInt16(0, to: &packet)
+        appendName(question, to: &packet)
+        appendUInt16(1, to: &packet)
+        appendUInt16(1, to: &packet)
+        for record in records {
+            switch record {
+            case let .a(owner, address, ttl):
+                appendName(owner, to: &packet)
+                appendUInt16(1, to: &packet)
+                appendUInt16(1, to: &packet)
+                appendUInt32(ttl, to: &packet)
+                appendUInt16(UInt16(address.count), to: &packet)
+                packet.append(contentsOf: address)
+            case let .cname(owner, target, ttl):
+                appendName(owner, to: &packet)
+                appendUInt16(5, to: &packet)
+                appendUInt16(1, to: &packet)
+                appendUInt32(ttl, to: &packet)
+                var targetData = Data()
+                appendName(target, to: &targetData)
+                appendUInt16(UInt16(targetData.count), to: &packet)
+                packet.append(targetData)
+            }
+        }
+        return packet
+    }
+
+    private func makeAAAAResponse(for query: Data) -> Data {
+        var response = query
+        response[2] = 0x81
+        response[3] = 0x80
+        response[6] = 0
+        response[7] = 1
+        response[8] = 0
+        response[9] = 0
+        response[10] = 0
+        response[11] = 0
+        appendUInt16(0xC00C, to: &response)
+        appendUInt16(28, to: &response)
+        appendUInt16(1, to: &response)
+        appendUInt32(60, to: &response)
+        appendUInt16(16, to: &response)
+        response.append(contentsOf: Array(repeating: 0, count: 15) + [1])
+        return response
+    }
+
+    private func answerCount(in response: Data) -> UInt16 {
+        (UInt16(response[6]) << 8) | UInt16(response[7])
     }
 
     private func runDig(port: UInt16, tcp: Bool) throws -> String {

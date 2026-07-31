@@ -104,6 +104,12 @@ class HelperToolDelegate: NSObject, NSXPCListenerDelegate {
 // MARK: - Helper Tool Implementation
 
 class HelperTool: NSObject, HelperProtocol {
+    private struct SuffixOwnedRoute {
+        let gateway: String
+        let ownerToken: String
+    }
+    private static let suffixRouteLock = NSLock()
+    private static var suffixOwnedRoutes: [String: SuffixOwnedRoute] = [:]
     
     // MARK: - Route Management
     
@@ -119,6 +125,59 @@ class HelperTool: NSObject, HelperProtocol {
 
         // Add the new route
         let result = executeRoute(args: buildRouteAddArgs(destination: destination, gateway: gateway, isNetwork: isNetwork))
+        reply(result.success, result.error)
+    }
+
+    func prepareSuffixRoute(destination: String, gateway: String, ownerToken: String, withReply reply: @escaping (Int, String?) -> Void) {
+        guard isValidIP(destination), isValidGateway(gateway), isValidSuffixOwnerToken(ownerToken) else {
+            reply(SuffixRoutePreparation.conflict.rawValue, "Invalid suffix route request")
+            return
+        }
+        Self.suffixRouteLock.lock()
+        defer { Self.suffixRouteLock.unlock() }
+        if let owned = Self.suffixOwnedRoutes[destination] {
+            let sameSession = owned.gateway == gateway && owned.ownerToken == ownerToken
+            reply((sameSession ? SuffixRoutePreparation.owned : .conflict).rawValue, sameSession ? nil : "Suffix route is owned by another session")
+            return
+        }
+        if let existing = exactHostRouteGateway(destination: destination, desiredGateway: gateway) {
+            let disposition = SuffixRouteOwnership.disposition(existingGateway: existing, desiredGateway: gateway) ?? .conflict
+            reply(disposition.rawValue, disposition == .conflict ? "Existing route has a different gateway" : nil)
+            return
+        }
+        let add = executeRoute(args: buildRouteAddArgs(destination: destination, gateway: gateway, isNetwork: false))
+        if add.success {
+            Self.suffixOwnedRoutes[destination] = SuffixOwnedRoute(gateway: gateway, ownerToken: ownerToken)
+            reply(SuffixRoutePreparation.owned.rawValue, nil)
+            return
+        }
+        if let existing = exactHostRouteGateway(destination: destination, desiredGateway: gateway),
+           SuffixRouteOwnership.afterAddFailure(existingGateway: existing, desiredGateway: gateway) == .borrowed {
+            reply(SuffixRoutePreparation.borrowed.rawValue, nil)
+        } else {
+            reply(SuffixRoutePreparation.conflict.rawValue, add.error)
+        }
+    }
+
+    func releaseSuffixRoute(destination: String, gateway: String, ownerToken: String, withReply reply: @escaping (Bool, String?) -> Void) {
+        guard isValidIP(destination), isValidGateway(gateway), isValidSuffixOwnerToken(ownerToken) else {
+            reply(false, "Invalid suffix route release")
+            return
+        }
+        Self.suffixRouteLock.lock()
+        defer { Self.suffixRouteLock.unlock() }
+        guard let owned = Self.suffixOwnedRoutes[destination], owned.gateway == gateway, owned.ownerToken == ownerToken else {
+            reply(true, nil)
+            return
+        }
+        let current = exactHostRouteGateway(destination: destination, desiredGateway: gateway)
+        guard SuffixRouteOwnership.canRelease(ownedGateway: owned.gateway, expectedGateway: gateway, currentGateway: current) else {
+            Self.suffixOwnedRoutes[destination] = nil
+            reply(true, nil)
+            return
+        }
+        let result = executeRoute(args: buildSuffixRouteDeleteArgs(destination: destination, gateway: gateway))
+        if result.success { Self.suffixOwnedRoutes[destination] = nil }
         reply(result.success, result.error)
     }
     
@@ -221,6 +280,28 @@ class HelperTool: NSObject, HelperProtocol {
             }
         } catch {
             return (false, error.localizedDescription)
+        }
+    }
+
+    private func exactHostRouteGateway(destination: String, desiredGateway: String) -> String? {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/sbin/route")
+        process.arguments = ["-n", "get", "-host", destination]
+        let output = Pipe()
+        process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
+        do {
+            try process.run()
+            process.waitUntilExit()
+            guard process.terminationStatus == 0,
+                  let text = String(data: output.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) else { return nil }
+            return SuffixRouteOwnership.exactGateway(
+                destination: destination,
+                desiredGateway: desiredGateway,
+                routeGetOutput: text
+            )
+        } catch {
+            return nil
         }
     }
     
@@ -443,6 +524,10 @@ class HelperTool: NSObject, HelperProtocol {
         return isValidIP(gateway)
     }
 
+    private func isValidSuffixOwnerToken(_ token: String) -> Bool {
+        token.count == 36 && token.allSatisfy { $0.isHexDigit || $0 == "-" }
+    }
+
     private func isValidInterfaceName(_ name: String) -> Bool {
         let validPrefixes = ["utun", "ipsec", "ppp", "gpd", "tun", "tap", "feth", "zt"]
         guard validPrefixes.contains(where: { name.hasPrefix($0) }) else { return false }
@@ -453,6 +538,16 @@ class HelperTool: NSObject, HelperProtocol {
         var args = ["-n", "add"]
         args.append(isNetwork ? "-net" : "-host")
         args.append(destination)
+        if gateway.hasPrefix("iface:") {
+            args.append(contentsOf: ["-interface", String(gateway.dropFirst(6))])
+        } else {
+            args.append(gateway)
+        }
+        return args
+    }
+
+    private func buildSuffixRouteDeleteArgs(destination: String, gateway: String) -> [String] {
+        var args = ["-n", "delete", "-host", destination]
         if gateway.hasPrefix("iface:") {
             args.append(contentsOf: ["-interface", String(gateway.dropFirst(6))])
         } else {

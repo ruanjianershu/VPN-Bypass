@@ -8,7 +8,7 @@ import Network
 
 final class SuffixDNSRequestHandler: @unchecked Sendable {
     typealias Exchange = @Sendable (Data) async throws -> Data
-    typealias InstallRoute = @Sendable (_ address: String, _ ttl: UInt32) async -> Bool
+    typealias InstallRoute = @Sendable (_ address: String, _ ttl: UInt32) async -> SuffixRoutePreparation
     typealias RemoveRoute = @Sendable (_ address: String) async -> Bool
     typealias RegisterAliases = @Sendable (_ aliases: [String]) async -> Bool
 
@@ -33,9 +33,28 @@ final class SuffixDNSRequestHandler: @unchecked Sendable {
         self.directNames = DirectDNSNameRegistry(suffixes: suffixes)
     }
 
+    convenience init(
+        suffixes: [String],
+        exchange: @escaping Exchange,
+        installRoute: @escaping @Sendable (_ address: String, _ ttl: UInt32) async -> Bool,
+        removeRoute: @escaping RemoveRoute,
+        registerAliases: @escaping RegisterAliases = { _ in true }
+    ) {
+        self.init(suffixes: suffixes, exchange: exchange, installRoute: { address, ttl in
+            await installRoute(address, ttl) ? .owned : .conflict
+        }, removeRoute: removeRoute, registerAliases: registerAliases)
+    }
+
     func handle(_ query: Data) async -> Data {
         guard let question = try? DNSPacket.firstQuestion(in: query) else {
             return DNSPacket.servfailResponse(for: query)
+        }
+
+        let isDirectName = await directNames.matches(question.name)
+        if isDirectName, question.type == 28 {
+            // IPv6 requires a separate route model. Do not forward AAAA through a
+            // suffix-direct resolver that only guarantees IPv4 route-before-answer.
+            return DNSPacket.noDataResponse(for: query)
         }
 
         let response: Data
@@ -48,7 +67,7 @@ final class SuffixDNSRequestHandler: @unchecked Sendable {
             return DNSPacket.servfailResponse(for: query)
         }
 
-        guard await directNames.matches(question.name) else {
+        guard isDirectName else {
             return response
         }
         guard let cnameAnswers = try? DNSPacket.cnameAnswers(in: response),
@@ -56,9 +75,11 @@ final class SuffixDNSRequestHandler: @unchecked Sendable {
             return DNSPacket.servfailResponse(for: query)
         }
 
-        let aliasTargets = Array(Set(cnameAnswers.map(\.target))).sorted()
-        if !aliasTargets.isEmpty,
-           !(await directNames.register(aliasTargets, using: registerAliases)) {
+        guard let chain = Self.answerChain(
+            from: question.name,
+            cnameAnswers: cnameAnswers,
+            ipv4Answers: answers
+        ) else {
             return DNSPacket.servfailResponse(for: query)
         }
 
@@ -66,13 +87,20 @@ final class SuffixDNSRequestHandler: @unchecked Sendable {
         await removeExpiredRoutes(at: now)
 
         var seen: Set<String> = []
-        for answer in answers where seen.insert(answer.address).inserted {
-            _ = await leases.ensureRoute(
+        for answer in chain.ipv4Answers where seen.insert(answer.address).inserted {
+            guard await leases.ensureRoute(
                 address: answer.address,
                 ttl: answer.ttl,
                 at: now,
                 install: installRoute
-            )
+            ) != .conflict else {
+                return DNSPacket.servfailResponse(for: query)
+            }
+        }
+
+        if !chain.aliasTargets.isEmpty,
+           !(await directNames.register(chain.aliasTargets, using: registerAliases)) {
+            return DNSPacket.servfailResponse(for: query)
         }
         return response
     }
@@ -98,6 +126,32 @@ final class SuffixDNSRequestHandler: @unchecked Sendable {
         return suffixes.contains { suffix in
             name == suffix || name.hasSuffix(".\(suffix)")
         }
+    }
+
+    private static func answerChain(
+        from queryName: String,
+        cnameAnswers: [DNSCNAMEAnswer],
+        ipv4Answers: [DNSIPv4Answer]
+    ) -> (aliasTargets: [String], ipv4Answers: [DNSIPv4Answer])? {
+        var targetsByOwner: [String: Set<String>] = [:]
+        for answer in cnameAnswers {
+            targetsByOwner[answer.owner, default: []].insert(answer.target)
+        }
+
+        var current = queryName.lowercased()
+        var visited: Set<String> = []
+        var aliases: [String] = []
+        for _ in 0..<32 {
+            guard visited.insert(current).inserted else { return nil }
+            let targets = targetsByOwner[current] ?? []
+            guard targets.count <= 1 else { return nil }
+            guard let target = targets.first else {
+                return (Array(Set(aliases)).sorted(), ipv4Answers.filter { $0.owner == current })
+            }
+            aliases.append(target)
+            current = target
+        }
+        return nil
     }
 }
 
@@ -138,7 +192,7 @@ private actor DirectDNSNameRegistry {
 
 private actor SuffixRouteLeaseRegistry {
     private var expirations: [String: Date] = [:]
-    private var pending: [String: Task<Bool, Never>] = [:]
+    private var pending: [String: Task<SuffixRoutePreparation, Never>] = [:]
     private var pendingRemovals: [String: Task<Bool, Never>] = [:]
     private var stopped = false
 
@@ -147,10 +201,10 @@ private actor SuffixRouteLeaseRegistry {
         ttl: UInt32,
         at now: Date,
         install: @escaping SuffixDNSRequestHandler.InstallRoute
-    ) async -> Bool {
-        guard !stopped else { return false }
+    ) async -> SuffixRoutePreparation {
+        guard !stopped else { return .conflict }
         if let expiration = expirations[address], expiration > now {
-            return true
+            return .owned
         }
         if let existing = pending[address] {
             return await existing.value
@@ -161,8 +215,8 @@ private actor SuffixRouteLeaseRegistry {
         let success = await task.value
         pending[address] = nil
 
-        guard !stopped else { return false }
-        if success {
+        guard !stopped else { return .conflict }
+        if success == .owned {
             let leaseSeconds = TimeInterval(max(UInt32(1), ttl))
             expirations[address] = now.addingTimeInterval(leaseSeconds)
         }
@@ -199,7 +253,7 @@ private actor SuffixRouteLeaseRegistry {
 
         var owned = Set(expirations.keys)
         let inFlight = pending
-        for (address, task) in inFlight where await task.value {
+        for (address, task) in inFlight where await task.value == .owned {
             owned.insert(address)
         }
         let removalsInFlight = pendingRemovals

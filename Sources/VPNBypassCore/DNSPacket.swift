@@ -10,11 +10,13 @@ struct DNSQuestion: Equatable, Sendable {
 }
 
 struct DNSIPv4Answer: Equatable, Sendable {
+    let owner: String
     let address: String
     let ttl: UInt32
 }
 
 struct DNSCNAMEAnswer: Equatable, Sendable {
+    let owner: String
     let target: String
     let ttl: UInt32
 }
@@ -50,6 +52,7 @@ enum DNSPacket {
             if record.type == 1, record.recordClass == 1, record.dataLength == 4 {
                 answers.append(
                     DNSIPv4Answer(
+                        owner: record.owner,
                         address: bytes[record.dataOffset..<(record.dataOffset + 4)]
                             .map(String.init)
                             .joined(separator: "."),
@@ -72,6 +75,7 @@ enum DNSPacket {
             }
             answers.append(
                 DNSCNAMEAnswer(
+                    owner: record.owner,
                     target: decoded.name.lowercased(),
                     ttl: record.ttl
                 )
@@ -81,6 +85,14 @@ enum DNSPacket {
     }
 
     static func servfailResponse(for query: Data) -> Data {
+        emptyResponse(for: query, rcode: 2)
+    }
+
+    static func noDataResponse(for query: Data) -> Data {
+        emptyResponse(for: query, rcode: 0)
+    }
+
+    private static func emptyResponse(for query: Data, rcode: UInt16) -> Data {
         var bytes = [UInt8](query)
         guard bytes.count >= 12 else { return Data() }
 
@@ -88,7 +100,7 @@ enum DNSPacket {
         let responseFlags = UInt16(0x8000)
             | (originalFlags & 0x7900)
             | UInt16(0x0080)
-            | UInt16(0x0002)
+            | rcode
         bytes[2] = UInt8(responseFlags >> 8)
         bytes[3] = UInt8(responseFlags & 0xFF)
         for index in 6...11 {
@@ -117,6 +129,7 @@ enum DNSPacket {
     }
 
     private struct AnswerRecord {
+        let owner: String
         let type: UInt16
         let recordClass: UInt16
         let ttl: UInt32
@@ -156,6 +169,7 @@ enum DNSPacket {
             }
             records.append(
                 AnswerRecord(
+                    owner: decoded.name.lowercased(),
                     type: type,
                     recordClass: recordClass,
                     ttl: ttl,

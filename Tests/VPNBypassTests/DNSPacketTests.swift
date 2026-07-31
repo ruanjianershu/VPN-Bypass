@@ -16,7 +16,7 @@ final class DNSPacketTests: XCTestCase {
 
         XCTAssertEqual(
             try DNSPacket.ipv4Answers(in: packet),
-            [DNSIPv4Answer(address: "203.0.113.7", ttl: 300)]
+            [DNSIPv4Answer(owner: "api.example.com", address: "203.0.113.7", ttl: 300)]
         )
     }
 
@@ -62,7 +62,7 @@ final class DNSPacketTests: XCTestCase {
 
         XCTAssertEqual(
             try DNSPacket.ipv4Answers(in: packet),
-            [DNSIPv4Answer(address: "192.0.2.44", ttl: 45)]
+            [DNSIPv4Answer(owner: "edge.example.net", address: "192.0.2.44", ttl: 45)]
         )
     }
 
@@ -83,7 +83,7 @@ final class DNSPacketTests: XCTestCase {
 
         XCTAssertEqual(
             try DNSPacket.cnameAnswers(in: packet),
-            [DNSCNAMEAnswer(target: "edge.example.net", ttl: 120)]
+            [DNSCNAMEAnswer(owner: "www.example.com", target: "edge.example.net", ttl: 120)]
         )
     }
 

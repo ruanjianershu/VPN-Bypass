@@ -3,6 +3,51 @@
 
 import Foundation
 
+/// Ownership returned by the suffix-only route preparation RPC. Borrowed routes
+/// predate this DNS session and must never be deleted by suffix cleanup.
+enum SuffixRoutePreparation: Int, Equatable, Sendable {
+    case owned
+    case borrowed
+    case conflict
+}
+
+enum SuffixRouteOwnership {
+    /// `nil` means no exact host route exists and the helper may attempt an add.
+    static func disposition(existingGateway: String?, desiredGateway: String) -> SuffixRoutePreparation? {
+        guard let existingGateway else { return nil }
+        return existingGateway == desiredGateway ? .borrowed : .conflict
+    }
+
+    /// A failed add may have raced with another writer. Only an exact route to
+    /// the requested gateway is safe to use, and it remains borrowed.
+    static func afterAddFailure(existingGateway: String?, desiredGateway: String) -> SuffixRoutePreparation {
+        disposition(existingGateway: existingGateway, desiredGateway: desiredGateway) ?? .conflict
+    }
+
+    static func canRelease(
+        ownedGateway: String,
+        expectedGateway: String,
+        currentGateway: String?
+    ) -> Bool {
+        ownedGateway == expectedGateway && currentGateway == expectedGateway
+    }
+
+    /// Parses `route -n get -host` output only when it names this exact host.
+    /// A default or wider-prefix route is not an existing suffix host route.
+    static func exactGateway(destination: String, desiredGateway: String, routeGetOutput: String) -> String? {
+        let fields = Dictionary(uniqueKeysWithValues: routeGetOutput.split(separator: "\n").compactMap { line -> (String, String)? in
+            let pieces = line.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
+            guard pieces.count == 2 else { return nil }
+            return (pieces[0].trimmingCharacters(in: .whitespaces), pieces[1].trimmingCharacters(in: .whitespaces))
+        })
+        guard fields["destination"] == destination else { return nil }
+        if desiredGateway.hasPrefix("iface:"), let interface = fields["interface"], !interface.isEmpty {
+            return "iface:\(interface)"
+        }
+        return fields["gateway"]
+    }
+}
+
 /// The bundle ID for the privileged helper tool
 let kHelperToolMachServiceName = "com.geiserx.vpnbypass.helper"
 
@@ -20,6 +65,24 @@ protocol HelperProtocol {
         destination: String,
         gateway: String,
         isNetwork: Bool,
+        withReply reply: @escaping (Bool, String?) -> Void
+    )
+
+    /// Atomically prepare a suffix-DNS host route without replacing any pre-existing route.
+    /// Reply value is a `SuffixRoutePreparation` raw value.
+    func prepareSuffixRoute(
+        destination: String,
+        gateway: String,
+        ownerToken: String,
+        withReply reply: @escaping (Int, String?) -> Void
+    )
+
+    /// Delete only a route that the helper recorded as owned by this suffix DNS session
+    /// and whose current exact gateway still matches the expected value.
+    func releaseSuffixRoute(
+        destination: String,
+        gateway: String,
+        ownerToken: String,
         withReply reply: @escaping (Bool, String?) -> Void
     )
     
@@ -95,10 +158,11 @@ struct HelperConstants {
     // self-heals a missing/stale pin by reinstalling. Bumped from 1.7.0 so existing
     // (possibly pin-less, identifier-only) helpers detect the mismatch and reinstall to
     // the fail-closed + guaranteed-pin build.
+    // 1.10.0: suffix DNS prepares host routes without replacing another owner’s route.
     // 1.9.0: helper owns scoped /etc/resolver files for suffix-direct DNS,
     // validates every suffix again at the privilege boundary, and removes only
     // files carrying its exact marker.
-    static let helperVersion = "1.9.0"
+    static let helperVersion = "1.10.0"
     static let bundleID = "com.geiserx.vpnbypass.helper"
     static let hostMarkerStart = "# VPN-BYPASS-MANAGED - START"
     static let hostMarkerEnd = "# VPN-BYPASS-MANAGED - END"
