@@ -11,6 +11,25 @@ public enum OpenConnectRuntimeLocation {
     public static let installedRoot = "/Library/PrivilegedHelperTools/com.geiserx.vpnbypass.openconnect-runtime"
 }
 
+struct OpenConnectRuntimeInstallationPolicy: Sendable {
+    enum SessionState: Equatable, Sendable {
+        case idle
+        case liveSession
+        case stoppingSession
+        case recoverableJournalPresent
+    }
+
+    enum Error: Swift.Error, Equatable, Sendable {
+        case replacementRequiresCleanSession
+    }
+
+    let sessionState: SessionState
+
+    func authorizeReplacement() throws {
+        guard sessionState == .idle else { throw Error.replacementRequiresCleanSession }
+    }
+}
+
 /// The small, signed description of the OpenConnect runtime shipped with the
 /// helper.  The manifest is data only; all trust decisions are made by
 /// `OpenConnectRuntimePolicy` against metadata read through the inspector.
