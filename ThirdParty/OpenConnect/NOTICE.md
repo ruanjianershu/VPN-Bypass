@@ -10,6 +10,9 @@ and distributed dynamic libraries.
   * SHA-256: `5b32369467db6e5f317aa1ed12cfcbb81ed00bdbc765450b6bfcbdc300944a58`
 * vpnc-script revision `ce9e961bd0f6b867e1c7c35f78f6fb973f6ff101` — GPL-2.0-or-later
   * Source URL and digest are pinned in the lockfile.
+  * The adapter persists the script's `VPNPID` and split-route variables so
+    disconnect/recovery addresses the same route and resolver backup files;
+    it never relies on a relauncher's parent PID.
 * GMP, GnuTLS, Nettle, p11-kit, stoken, gettext, CA certificates,
   libunistring, json-c, libidn2, libtasn1, libtommath, and libtomcrypt are
   distributed only when listed in the lockfile, under the SPDX licenses and

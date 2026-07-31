@@ -1,10 +1,11 @@
 #!/bin/zsh
 set -euo pipefail
 
-root=""; expected_arch=""
+root=""; expected_arch=""; require_root=0
 while (( $# )); do
   case "$1" in
     --expected-arch) expected_arch="$2"; shift 2 ;;
+    --require-root) require_root=1; shift ;;
     --*) print -u2 "unknown argument: $1"; exit 2 ;;
     *) [[ -z "$root" ]] || { print -u2 "runtime root specified twice"; exit 2; }; root="$1"; shift ;;
   esac
@@ -35,9 +36,9 @@ while IFS= read -r path; do
 done < <(/usr/bin/find "$root" -type d -mindepth 1 -print)
 [[ -f "$root/manifest.json" ]] || { print -u2 "manifest missing"; exit 1; }
 
-"$PYTHON_BIN" - "$root" "$fixture" <<'PY'
+"$PYTHON_BIN" - "$root" "$fixture" "$require_root" <<'PY'
 import hashlib,json,os,stat,sys
-root=sys.argv[1]; fixture=sys.argv[2]=='1'
+root=sys.argv[1]; fixture=sys.argv[2]=='1'; require_root=sys.argv[3]=='1'
 manifest=json.load(open(os.path.join(root,'manifest.json')))
 assert manifest.get('version')==1 and manifest.get('openConnectVersion')
 assert manifest.get('architectures')==['arm64','x86_64']
@@ -49,7 +50,7 @@ for e in entries:
   assert e.get('sha256') and len(e['sha256'])==64 and e['sha256']==e['sha256'].lower() and all(c in '0123456789abcdef' for c in e['sha256'])
   full=os.path.join(root,p); assert os.path.isfile(full) and not os.path.islink(full), p
   mode=stat.S_IMODE(os.stat(full).st_mode); assert mode==e.get('mode') and mode&0o022==0, p
-  if not fixture: assert os.stat(full).st_uid==0 and os.stat(full).st_gid==0, p
+  if require_root: assert os.stat(full).st_uid==0 and os.stat(full).st_gid==0, p
   assert hashlib.sha256(open(full,'rb').read()).hexdigest()==e['sha256'], p
   if e['kind'] in ('executable','dylib'): assert e.get('architectures')==['arm64','x86_64']
   else: assert e.get('architectures') is None
@@ -66,16 +67,35 @@ assert set(actual)==paths, (set(actual)-paths,paths-set(actual))
 PY
 
 if [[ "$fixture" != 1 ]]; then
+  for directory in "$root" "$root/bin" "$root/lib" "$root/libexec" "$root/etc" "$root/licenses" "$root/notices"; do
+    [[ -d "$directory" ]] || continue
+    owner="$(stat -f '%u:%g:%Lp' "$directory")"
+    if (( require_root )); then
+      [[ "$owner" == 0:0:* ]] || { print -u2 "runtime directory is not root:wheel: $directory"; exit 1; }
+    fi
+    mode="${owner##*:}"
+    (( (8#$mode & 8#022) == 0 && (8#$mode & ~8#755) == 0 )) || { print -u2 "runtime directory mode is unsafe: $directory"; exit 1; }
+  done
   for path in "$root/bin/openconnect" "$root/libexec/vpn-bypass-vpnc-adapter" "$root/lib"/*.dylib(N); do
     [[ -f "$path" ]] || continue
     file "$path" | grep -q 'Mach-O' || { print -u2 "non-Mach-O runtime binary: $path"; exit 1; }
-    otool -L "$path" | tee /tmp/vpn-bypass-otool.$$.log | grep -Eq '/opt/homebrew|/usr/local|^.*[[:space:]]/[A-Za-z0-9_.-]' && {
-      # System roots are the only absolute dependencies allowed.
-      if grep -Ev '(/usr/lib/|/System/Library/|/usr/libexec/)' /tmp/vpn-bypass-otool.$$.log | grep -Eq '[[:space:]]/'; then
-        print -u2 "non-system absolute dependency: $path"; rm -f /tmp/vpn-bypass-otool.$$.log; exit 1
-      fi
-    }
-    rm -f /tmp/vpn-bypass-otool.$$.log
+    while IFS= read -r dependency; do
+      [[ -n "$dependency" ]] || continue
+      basename="${dependency:t}"
+      case "$dependency" in
+        /usr/lib/*|/System/Library/*|/usr/libexec/*) ;;
+        @rpath/*)
+          [[ -f "$root/lib/$basename" ]] || { print -u2 "unresolved @rpath dependency: $dependency"; exit 1; }
+          ;;
+        @loader_path/*|@executable_path/*|@*) print -u2 "forbidden non-rpath dependency: $dependency"; exit 1;;
+        /opt/homebrew/*|/usr/local/*|/*) print -u2 "non-system absolute dependency: $dependency"; exit 1;;
+        *) print -u2 "unrecognized dependency: $dependency"; exit 1;;
+      esac
+    done < <(otool -L "$path" | tail -n +2 | awk '{print $1}')
+    if [[ "$path" == "$root/lib/"*.dylib ]]; then
+      dylib_id="$(otool -D "$path" | tail -n +2)"
+      [[ "$dylib_id" == "@rpath/${path:t}" ]] || { print -u2 "unexpected dylib ID: $path"; exit 1; }
+    fi
     minos="$(vtool -show-build "$path" | awk '/minos/{print $2; exit}')"
     "$PYTHON_BIN" - "$minos" <<'PY' || { print -u2 "deployment target above 13: $path"; exit 1; }
 import sys
@@ -86,6 +106,20 @@ except Exception:
   raise SystemExit(1)
 raise SystemExit(0 if (major, minor) <= (13, 0) else 1)
 PY
+    slices=(arm64 x86_64)
+    [[ -n "$expected_arch" ]] && slices=("$expected_arch")
+    for slice in "${slices[@]}"; do
+      slice_minos="$(vtool -show-build -arch "$slice" "$path" 2>/dev/null | awk '/minos/{print $2; exit}')"
+      [[ -n "$slice_minos" ]] || { print -u2 "missing $slice build version: $path"; exit 1; }
+      "$PYTHON_BIN" - "$slice_minos" <<'PY' || { print -u2 "slice deployment target above 13: $path"; exit 1; }
+import sys
+try:
+  major, minor = (int(x) for x in sys.argv[1].split('.', 1))
+except Exception:
+  raise SystemExit(1)
+raise SystemExit(0 if (major, minor) <= (13, 0) else 1)
+PY
+    done
     lipo_info="$(lipo -info "$path")"
     if [[ -n "$expected_arch" ]]; then
       [[ "$lipo_info" == *"$expected_arch"* ]] || { print -u2 "wrong architecture: $path"; exit 1; }
@@ -99,6 +133,40 @@ PY
       [[ "$rpaths" == '@executable_path/../lib' ]] || { print -u2 "unexpected executable rpath"; exit 1; }
     fi
   done
+  "$PYTHON_BIN" - "$root" <<'PY'
+import json, os, subprocess, sys
+root=sys.argv[1]
+manifest=json.load(open(os.path.join(root,'manifest.json')))
+entries={e['path']:e for e in manifest['files']}
+dylibs={os.path.basename(path):path for path,e in entries.items() if e['kind']=='dylib' and path.startswith('lib/')}
+system_prefixes=('/usr/lib/','/System/Library/','/usr/libexec/')
+for path,e in entries.items():
+    if e['kind'] not in ('executable','dylib'):
+        continue
+    full=os.path.join(root,path)
+    try:
+        lines=subprocess.check_output(['otool','-L',full],text=True,stderr=subprocess.STDOUT).splitlines()[1:]
+    except Exception as exc:
+        raise SystemExit(f'cannot inspect {path}: {exc}')
+    actual=[]
+    for line in lines:
+        dep=line.strip().split(' (compatibility',1)[0]
+        if not dep: continue
+        actual.append(dep)
+        if dep.startswith(system_prefixes): continue
+        if not dep.startswith('@rpath/'):
+            raise SystemExit(f'forbidden dependency {dep} in {path}')
+        base=os.path.basename(dep)
+        if base not in dylibs or not os.path.isfile(os.path.join(root,dylibs[base])):
+            raise SystemExit(f'unresolved dependency {dep} in {path}')
+    declared=[d for d in (e.get('dependencies') or []) if not d.startswith(system_prefixes)]
+    for dep in declared:
+        if dep not in actual:
+            raise SystemExit(f'declared dependency missing from load commands: {dep} in {path}')
+    for dep in actual:
+        if dep.startswith('@rpath/') and dep not in declared:
+            raise SystemExit(f'undeclared dependency in manifest: {dep} in {path}')
+PY
 fi
 
 print "runtime verification passed: $root"

@@ -47,7 +47,7 @@ jobs:
     # (so no fork guard is needed). They ship full Xcode, so XCTest is available.
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
           # Don't leave the GitHub token in local git config while running
           # PR-controlled code (`swift test`) — fork PRs now run here.
@@ -55,13 +55,13 @@ jobs:
       - name: Select Xcode (latest stable)
         # Full Xcode ships XCTest and a Swift 6 compiler (the code uses `sending`).
         # The action selects reliably across images (no non-portable `sort -V`).
-        uses: maxim-lobanov/setup-xcode@v1
+        uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90 # v1.7.0
         with:
           xcode-version: latest-stable
       - name: Verify XCTest is available
         run: xcrun --find xctest
       - name: Cache SPM
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             .build
@@ -78,7 +78,7 @@ jobs:
         run: |
           BIN=$(find .build -path '*.xctest/Contents/MacOS/*' -type f ! -path '*.dSYM*' | head -1)
           xcrun llvm-cov export "$BIN" -instr-profile .build/debug/codecov/default.profdata -format lcov > coverage.lcov
-      - uses: codecov/codecov-action@v7
+      - uses: codecov/codecov-action@fb8b3582c8e4def4969c97caa2f19720cb33a72f # v7.0.0
         if: github.event_name == 'push'
         with:
           files: coverage.lcov

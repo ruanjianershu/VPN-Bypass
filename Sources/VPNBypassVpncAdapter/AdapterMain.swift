@@ -8,6 +8,7 @@ import Darwin
 @main
 struct VPNBypassVpncAdapter {
     private static let sessionRoot = "/var/run/vpn-bypass-openconnect"
+    private static let installedRuntimeRoot = "/Library/Application Support/VPN Bypass/OpenConnectRuntime"
     private static let stateSuffix = ".teardown.json"
 
     static func main() {
@@ -45,8 +46,13 @@ struct VPNBypassVpncAdapter {
             state = try existing.validated()
             reason = "disconnect"
         } else {
-            var captured = environment.filter { ManagedVpncTeardownState.allowedEnvironmentKeys.contains($0.key) }
+            var captured = environment.filter { ManagedVpncTeardownState.isAllowedEnvironmentKey($0.key) }
             captured["reason"] = environment["reason"] ?? "connect"
+            // vpnc-script derives its route/DNS backup names from VPNPID (or
+            // the parent PID when VPNPID is absent).  Persist a stable numeric
+            // identifier so disconnect/recovery addresses exactly the same
+            // files after the OpenConnect process has exited.
+            captured["VPNPID"] = environment["VPNPID"] ?? stableVPNPID(for: sessionID)
             state = try ManagedVpncTeardownState(
                 sessionID: sessionID,
                 environment: captured,
@@ -56,12 +62,21 @@ struct VPNBypassVpncAdapter {
             reason = state.environment["reason"] ?? "connect"
         }
 
-        let exitCode = try invokeScript(at: scriptURL, environment: state.environment)
-        guard exitCode == 0 else { throw AdapterError.scriptFailed(exitCode) }
-
         if reason == "connect" {
             try persist(state, at: stateURL)
+            do {
+                let exitCode = try invokeScript(at: scriptURL, environment: state.environment)
+                guard exitCode == 0 else { throw AdapterError.scriptFailed(exitCode) }
+            } catch {
+                // A failed connect must not leave replayable state behind.  A
+                // process crash before this catch remains recoverable because
+                // the state was fsync'd before invoking vpnc-script.
+                try? removeState(at: stateURL)
+                throw error
+            }
         } else {
+            let exitCode = try invokeScript(at: scriptURL, environment: state.environment)
+            guard exitCode == 0 else { throw AdapterError.scriptFailed(exitCode) }
             try removeState(at: stateURL)
         }
     }
@@ -97,9 +112,15 @@ struct VPNBypassVpncAdapter {
     }
 
     private static func scriptURL() throws -> URL {
-        guard let executable = CommandLine.arguments.first else { throw AdapterError.invalidArguments }
-        let adapter = URL(fileURLWithPath: executable)
-        let script = adapter.deletingLastPathComponent().appendingPathComponent("vpnc-script")
+        var rootInfo = stat()
+        guard lstat(installedRuntimeRoot, &rootInfo) == 0,
+              (rootInfo.st_mode & S_IFMT) == S_IFDIR,
+              rootInfo.st_uid == 0,
+              (rootInfo.st_mode & 0o022) == 0 else {
+            throw AdapterError.invalidScript
+        }
+        let script = URL(fileURLWithPath: installedRuntimeRoot, isDirectory: true)
+            .appendingPathComponent("libexec/vpnc-script")
         var info = stat()
         guard lstat(script.path, &info) == 0,
               (info.st_mode & S_IFMT) == S_IFREG,
@@ -121,6 +142,18 @@ struct VPNBypassVpncAdapter {
         try process.run()
         process.waitUntilExit()
         return process.terminationStatus
+    }
+
+    private static func stableVPNPID(for sessionID: String) -> String {
+        var hash: UInt64 = 1469598103934665603
+        for byte in sessionID.utf8 {
+            hash ^= UInt64(byte)
+            hash &*= 1099511628211
+        }
+        // Keep the value in the positive 31-bit PID domain while retaining
+        // enough entropy that two session IDs do not share vpnc-script's
+        // `/var/run/vpnc/*.<VPNPID>` backup files in normal operation.
+        return String(Int(hash & 0x7fff_ffff) == 0 ? 1 : Int(hash & 0x7fff_ffff))
     }
 
     private static func persist(_ state: ManagedVpncTeardownState, at destination: URL) throws {

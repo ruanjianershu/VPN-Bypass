@@ -26,8 +26,90 @@ permissions:
   contents: write
 
 jobs:
+  runtime-native:
+    name: Build locked OpenConnect runtime (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            arch: arm64
+          - runner: macos-15-intel
+            arch: x86_64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Setup Xcode
+        uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90 # v1.7.0
+        with:
+          xcode-version: latest-stable
+      - name: Build native runtime from lock
+        run: |
+          zsh scripts/build-openconnect-runtime-native.sh \
+            --arch "${{ matrix.arch }}" \
+            --lock OpenConnectRuntime/runtime-lock.json \
+            --output ".build/openconnect-runtime/native-${{ matrix.arch }}"
+      - name: Upload native runtime
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: openconnect-runtime-native-${{ matrix.arch }}
+          path: .build/openconnect-runtime/native-${{ matrix.arch }}
+          if-no-files-found: error
+      - name: Upload locked source inputs
+        if: matrix.arch == 'arm64'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: openconnect-source-cache-arm64
+          path: .build/openconnect-runtime/sources
+          if-no-files-found: error
+
+  runtime-universal:
+    name: Merge and verify universal OpenConnect runtime
+    needs: runtime-native
+    runs-on: macos-15
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+      - name: Setup Xcode
+        uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90 # v1.7.0
+        with:
+          xcode-version: latest-stable
+      - name: Download arm64 runtime
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: openconnect-runtime-native-arm64
+          path: .build/openconnect-runtime/native-arm64
+      - name: Download x86_64 runtime
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: openconnect-runtime-native-x86_64
+          path: .build/openconnect-runtime/native-x86_64
+      - name: Build universal trusted adapter
+        run: swift build -c release --arch arm64 --arch x86_64 --target VPNBypassVpncAdapter
+      - name: Merge and verify runtime
+        run: |
+          zsh scripts/merge-openconnect-runtime.sh \
+            --arm64 .build/openconnect-runtime/native-arm64 \
+            --x86_64 .build/openconnect-runtime/native-x86_64 \
+            --adapter .build/apple/Products/Release/VPNBypassVpncAdapter \
+            --output .build/openconnect-runtime/universal
+          zsh scripts/verify-openconnect-runtime.sh .build/openconnect-runtime/universal
+      - name: Upload universal runtime
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: openconnect-runtime-universal
+          path: .build/openconnect-runtime/universal
+          if-no-files-found: error
+
   release:
     name: Build and Release
+    needs: runtime-universal
     runs-on: macos-latest  # free + unlimited on public repos; ships full Xcode for the universal build
 
     steps:
@@ -61,8 +143,31 @@ jobs:
           /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" Info.plist
           /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $VERSION" Info.plist
 
+      - name: Download verified universal runtime
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: openconnect-runtime-universal
+          path: .build/openconnect-runtime/universal
+      - name: Verify downloaded universal runtime
+        run: zsh scripts/verify-openconnect-runtime.sh .build/openconnect-runtime/universal
+
       - name: Build release
+        env:
+          VPN_BYPASS_CODESIGN_IDENTITY: ${{ secrets.VPN_BYPASS_CODESIGN_IDENTITY }}
+          VPN_BYPASS_TEAM_ID: ${{ secrets.VPN_BYPASS_TEAM_ID }}
         run: make release
+
+      - name: Download locked source inputs
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: openconnect-source-cache-arm64
+          path: .build/openconnect-runtime/sources
+      - name: Create corresponding-source archive and SPDX
+        run: |
+          zsh scripts/collect-openconnect-sources.sh \
+            --version "${{ steps.version.outputs.version }}" \
+            --source-root .build/openconnect-runtime/sources \
+            --output dist
 
       - name: Calculate SHA256
         id: sha
@@ -148,6 +253,8 @@ jobs:
           prerelease: false
           files: |
             dist/VPN-Bypass-${{ steps.version.outputs.version }}.dmg
+            dist/VPN-Bypass-${{ steps.version.outputs.version }}-openconnect-sources.tar.xz
+            dist/VPN-Bypass-${{ steps.version.outputs.version }}-runtime.spdx.json
 
       - name: Update Homebrew Cask
         env:

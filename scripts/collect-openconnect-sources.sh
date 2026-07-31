@@ -18,6 +18,19 @@ PYTHON_BIN="${PYTHON_BIN:-/usr/bin/python3}"
 mkdir -p "$output"
 bundle="$(mktemp -d)"; trap 'rm -rf "$bundle"' EXIT
 mkdir -p "$bundle/VPN-Bypass-$version-openconnect-sources"
+"$PYTHON_BIN" - "$lock" "$source_root" <<'PY'
+import hashlib, json, os, sys
+lock=json.load(open(sys.argv[1])); root=os.path.abspath(sys.argv[2])
+items=[('openconnect', lock['openConnect']), ('vpncScript', lock['vpncScript'])]
+items.extend((item['name'], item) for item in lock['dependencies'])
+for name,item in items:
+    path=os.path.join(root,name)
+    if not os.path.isfile(path) or os.path.islink(path):
+        raise SystemExit(f'missing locked source input: {name}')
+    digest=hashlib.sha256(open(path,'rb').read()).hexdigest()
+    if digest != item['sha256']:
+        raise SystemExit(f'locked source hash mismatch: {name}')
+PY
 cp "$lock" "$bundle/VPN-Bypass-$version-openconnect-sources/"
 cp -R "$source_root/." "$bundle/VPN-Bypass-$version-openconnect-sources/sources/"
 cp "$repo_root/scripts/build-openconnect-runtime-native.sh" "$repo_root/scripts/merge-openconnect-runtime.sh" "$repo_root/scripts/verify-openconnect-runtime.sh" "$repo_root/scripts/collect-openconnect-sources.sh" "$bundle/VPN-Bypass-$version-openconnect-sources/"

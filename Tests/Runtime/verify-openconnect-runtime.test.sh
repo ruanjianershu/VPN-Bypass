@@ -4,6 +4,9 @@ set -euo pipefail
 repo_root="${0:A:h:h:h}"
 verify_script="$repo_root/scripts/verify-openconnect-runtime.sh"
 [[ -x "$verify_script" ]] || { print -u2 "missing verifier"; exit 1; }
+rg -q 'otool -D' "$verify_script"
+rg -q '@loader_path' "$verify_script"
+rg -q 'LC_RPATH' "$verify_script"
 
 fixture="$(mktemp -d)"
 trap 'rm -rf "$fixture"' EXIT

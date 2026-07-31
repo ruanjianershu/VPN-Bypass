@@ -1,4 +1,4 @@
-.PHONY: build build-helper runtime-native verify-runtime-native runtime-universal verify-runtime bundle clean run install install-helper release release-local dmg
+.PHONY: build build-helper runtime-native verify-runtime-native runtime-universal verify-runtime verify-runtime-root bundle clean run install install-helper release release-local dmg
 
 APP_NAME = VPN Bypass
 BUNDLE_ID = com.geiserx.vpn-bypass
@@ -8,10 +8,11 @@ APP_BUNDLE = $(APP_NAME).app
 HELPER_BUILD_DIR = .build/helper
 VERSION = $(shell git describe --tags --abbrev=0 2>/dev/null | sed 's/^v//' || echo "0.0.0")
 OPENCONNECT_RUNTIME = .build/openconnect-runtime/universal
+BUILD_SWIFT_FLAGS ?=
 
 # Main app build (universal binary)
 build:
-	MACOSX_DEPLOYMENT_TARGET=13.0 swift build -c release --arch arm64 --arch x86_64
+	MACOSX_DEPLOYMENT_TARGET=13.0 swift build -c release --arch arm64 --arch x86_64 $(BUILD_SWIFT_FLAGS)
 
 runtime-native:
 	zsh scripts/build-openconnect-runtime-native.sh \
@@ -33,6 +34,9 @@ runtime-universal: build
 
 verify-runtime:
 	zsh scripts/verify-openconnect-runtime.sh "$(OPENCONNECT_RUNTIME)"
+
+verify-runtime-root:
+	zsh scripts/verify-openconnect-runtime.sh "$(OPENCONNECT_RUNTIME)" --require-root
 
 # Helper tool build (universal binary)
 build-helper:
@@ -134,15 +138,22 @@ uninstall-helper:
 	@echo "Helper uninstalled"
 
 # Create signed release DMG for distribution
+release: BUILD_SWIFT_FLAGS = -Xswiftc -DVPNBYPASS_PRODUCTION_SIGNING
 release: verify-runtime bundle
 	@test -n "$(VPN_BYPASS_CODESIGN_IDENTITY)" || (echo "VPN_BYPASS_CODESIGN_IDENTITY is required for production release"; exit 1)
 	@test "$(VPN_BYPASS_CODESIGN_IDENTITY)" != "-" || (echo "ad-hoc signing is not permitted for production release"; exit 1)
+	@test -n "$(VPN_BYPASS_TEAM_ID)" || (echo "VPN_BYPASS_TEAM_ID is required for production release"; exit 1)
+	@mkdir -p .build/signing
+	@sed 's/[$$](AppIdentifierPrefix)/$(VPN_BYPASS_TEAM_ID)./' VPNBypass.entitlements > .build/signing/VPNBypass.production.entitlements
 	@echo "Creating signed release v$(VERSION)..."
 	@codesign --force --sign "$(VPN_BYPASS_CODESIGN_IDENTITY)" "$(APP_BUNDLE)/Contents/MacOS/$(HELPER_ID)"
 	@codesign --force --sign "$(VPN_BYPASS_CODESIGN_IDENTITY)" "$(APP_BUNDLE)/Contents/MacOS/vpnb"
-	@codesign --force --sign "$(VPN_BYPASS_CODESIGN_IDENTITY)" "$(APP_BUNDLE)/Contents/MacOS/VPNBypass"
-	@codesign --force --sign "$(VPN_BYPASS_CODESIGN_IDENTITY)" "$(APP_BUNDLE)"
+	@codesign --force --sign "$(VPN_BYPASS_CODESIGN_IDENTITY)" --entitlements .build/signing/VPNBypass.production.entitlements "$(APP_BUNDLE)/Contents/MacOS/VPNBypass"
+	@codesign --force --sign "$(VPN_BYPASS_CODESIGN_IDENTITY)" --entitlements .build/signing/VPNBypass.production.entitlements "$(APP_BUNDLE)"
 	@codesign --verify --deep --strict "$(APP_BUNDLE)"
+	@codesign --display --requirements - "$(APP_BUNDLE)" | grep -q "identifier=\"$(BUNDLE_ID)\""
+	@codesign --display --entitlements :- "$(APP_BUNDLE)" | grep -q "$(VPN_BYPASS_TEAM_ID).com.geiserx.vpn-bypass.openconnect"
+	@actual_team="$$(codesign -dvvv "$(APP_BUNDLE)" 2>&1 | sed -n 's/^TeamIdentifier=//p')"; test "$$actual_team" = "$(VPN_BYPASS_TEAM_ID)" || (echo "signed Team ID mismatch: $$actual_team"; exit 1)
 	@mkdir -p dist
 	@$(MAKE) dmg
 	@echo ""

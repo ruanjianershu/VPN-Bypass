@@ -53,10 +53,43 @@ final class ManagedVpncTeardownStateTests: XCTestCase {
 
     func testDisconnectStateRequiresDisconnectReasonAndCanBeRecovered() throws {
         var state = validState()
+        state.environment["VPNGATEWAY"] = "192.0.2.1"
+        state.environment["CISCO_SPLIT_INC"] = "1"
+        state.environment["CISCO_SPLIT_INC_0_ADDR"] = "10.20.0.0"
+        state.environment["CISCO_SPLIT_INC_0_MASK"] = "255.255.0.0"
+        state.environment["CISCO_SPLIT_INC_0_MASKLEN"] = "16"
+        state.environment["CISCO_IPV6_SPLIT_EXC"] = "1"
+        state.environment["CISCO_IPV6_SPLIT_EXC_0_ADDR"] = "2001:db8::"
+        state.environment["CISCO_IPV6_SPLIT_EXC_0_PREFIX"] = "64"
         state.environment["reason"] = "disconnect"
         XCTAssertNoThrow(try state.validated())
 
         state.environment["reason"] = "connect"
         XCTAssertNoThrow(try state.validated())
+    }
+
+    func testRejectsUnknownDynamicSplitKeyAndRequiresReasonForRecovery() {
+        var unknown = validState()
+        unknown.environment["CISCO_SPLIT_INC_0_SECRET"] = "not-allowed"
+        XCTAssertThrowsError(try unknown.validated())
+
+        var missingReason = validState()
+        missingReason.environment.removeValue(forKey: "reason")
+        XCTAssertThrowsError(try missingReason.validated())
+    }
+
+    func testRecoveryPreservesAllAllowlistedDynamicDisconnectVariables() throws {
+        var state = validState()
+        state.environment["VPNGATEWAY"] = "192.0.2.1"
+        state.environment["CISCO_SPLIT_EXC"] = "1"
+        state.environment["CISCO_SPLIT_EXC_0_ADDR"] = "10.30.0.0"
+        state.environment["CISCO_SPLIT_EXC_0_MASKLEN"] = "16"
+        let encoded = try state.encodedData()
+        var recovered = try ManagedVpncTeardownState.decode(encoded)
+        recovered.environment["reason"] = "disconnect"
+        let validated = try recovered.validated()
+        XCTAssertEqual(validated.environment["CISCO_SPLIT_EXC_0_ADDR"], "10.30.0.0")
+        XCTAssertEqual(validated.environment["VPNGATEWAY"], "192.0.2.1")
+        XCTAssertEqual(validated.environment["reason"], "disconnect")
     }
 }

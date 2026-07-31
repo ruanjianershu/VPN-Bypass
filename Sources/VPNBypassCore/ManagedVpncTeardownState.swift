@@ -16,7 +16,11 @@ public struct ManagedVpncTeardownState: Codable, Equatable, Sendable {
         "reason",
         "interface",
         "TUNDEV",
+        "VPNPID",
+        "DEFAULT_ROUTE_FILE",
+        "RESOLV_CONF_BACKUP",
         "VPN_GATEWAY",
+        "VPNGATEWAY",
         "VPN_SERVER",
         "INTERNAL_IP4_ADDRESS",
         "INTERNAL_IP4_NETMASK",
@@ -28,6 +32,10 @@ public struct ManagedVpncTeardownState: Codable, Equatable, Sendable {
         "INTERNAL_IP4_DNS",
         "INTERNAL_IP4_DNS_LIST",
         "CISCO_SPLIT_DNS",
+        "CISCO_SPLIT_INC",
+        "CISCO_SPLIT_EXC",
+        "CISCO_IPV6_SPLIT_INC",
+        "CISCO_IPV6_SPLIT_EXC",
         "INTERNAL_IP6_ADDRESS",
         "INTERNAL_IP6_NETMASK",
         "INTERNAL_IP6_NETMASKLEN",
@@ -61,15 +69,21 @@ public struct ManagedVpncTeardownState: Codable, Equatable, Sendable {
         guard let reason = environment["reason"], reason == "connect" || reason == "disconnect" else {
             throw ManagedVpncTeardownStateError.invalidField("reason")
         }
-        guard environment.count <= Self.allowedEnvironmentKeys.count else {
+        guard environment.count <= 128 else {
             throw ManagedVpncTeardownStateError.unknownEnvironmentKey
         }
         for (key, value) in environment {
-            guard Self.allowedEnvironmentKeys.contains(key) else {
+            guard Self.isAllowedEnvironmentKey(key) else {
                 throw ManagedVpncTeardownStateError.unknownEnvironmentKey
             }
             guard !Self.containsSecretWord(key), Self.isSafeValue(value, maximum: Self.maximumValueBytes) else {
                 throw ManagedVpncTeardownStateError.invalidField(key)
+            }
+            if key == "VPNPID" {
+                guard value.allSatisfy({ $0.isNumber }),
+                      let pid = Int(value), pid > 0, pid <= Int32.max else {
+                    throw ManagedVpncTeardownStateError.invalidField(key)
+                }
             }
         }
         for (name, value) in [("defaultRouteSnapshot", defaultRouteSnapshot), ("dnsSnapshot", dnsSnapshot)] {
@@ -127,6 +141,19 @@ public struct ManagedVpncTeardownState: Codable, Equatable, Sendable {
         return ["password", "passwd", "cookie", "token", "authorization", "proxy", "dyld_", "ld_"].contains {
             lower.contains($0)
         }
+    }
+
+    public static func isAllowedEnvironmentKey(_ key: String) -> Bool {
+        if allowedEnvironmentKeys.contains(key) { return true }
+        let parts = key.split(separator: "_", omittingEmptySubsequences: false).map(String.init)
+        let dynamicFields: Set<String> = ["ADDR", "MASK", "MASKLEN", "NETMASK", "NETMASKLEN", "NETWORK", "PREFIX", "PROTOCOL", "SPORT", "DPORT"]
+        guard let index = parts.firstIndex(of: "INC") ?? parts.firstIndex(of: "EXC") else { return false }
+        guard index >= 2, index + 3 == parts.count,
+              parts[index + 1].allSatisfy({ $0.isNumber }),
+              dynamicFields.contains(parts[index + 2]) else { return false }
+        let prefix = parts[0...index].joined(separator: "_")
+        return prefix == "CISCO_SPLIT_INC" || prefix == "CISCO_SPLIT_EXC" ||
+            prefix == "CISCO_IPV6_SPLIT_INC" || prefix == "CISCO_IPV6_SPLIT_EXC"
     }
 
     private enum CodingKeys: String, CodingKey {

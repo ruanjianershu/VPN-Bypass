@@ -110,12 +110,12 @@ import json, sys
 lock=json.load(open(sys.argv[1]))
 with open(sys.argv[2],'w') as out:
   for item in lock['dependencies']:
-    if item.get('expectedDylibs'):
-      out.write('\t'.join([item['name'],item['url'],item['sha256']])+'\n')
+    out.write('\t'.join([item['name'],item['url'],item['sha256'], '1' if item.get('expectedDylibs') else '0'])+'\n')
 PY
-while IFS=$'\t' read -r name url sha; do
+while IFS=$'\t' read -r name url sha should_build; do
   [[ -n "$name" ]] || continue
-  build_archive "$name" "$url" "$sha"
+  download_locked "$name" "$url" "$sha" >/dev/null
+  [[ "$should_build" == 1 ]] && build_archive "$name" "$url" "$sha"
 done < "$work/deps.tsv"
 
 openconnect_archive="$(download_locked openconnect "$LOCK_OPENCONNECT_URL" "$LOCK_OPENCONNECT_SHA")"
@@ -148,7 +148,21 @@ cp -R "$openconnect_source/COPYING" "$stage/licenses/OpenConnect-LICENSE" 2>/dev
 chmod 444 "$stage/licenses/OpenConnect-LICENSE"
 
 cp "$prefix/bin/openconnect" "$stage/bin/openconnect"
-/usr/bin/find "$prefix/lib" -maxdepth 1 -type f -name '*.dylib*' -exec cp {} "$stage/lib/" \; 2>/dev/null || true
+typeset -a expected_dylibs
+while IFS= read -r dylib; do expected_dylibs+=("$dylib"); done < <("$PYTHON_BIN" - "$lockfile" <<'PY'
+import json,sys
+lock=json.load(open(sys.argv[1]))
+print("\n".join(lock['openConnect'].get('expectedDylibs', [])))
+for item in lock['dependencies']:
+  print("\n".join(item.get('expectedDylibs', [])))
+PY
+)
+for dylib in "${expected_dylibs[@]}"; do
+  [[ -n "$dylib" ]] || continue
+  source="$(/usr/bin/find "$prefix/lib" -type f -name "$dylib" -print -quit)"
+  [[ -n "$source" ]] || { print -u2 "locked dylib was not built: $dylib"; exit 1; }
+  cp "$source" "$stage/lib/$dylib"
+done
 [[ -f "$stage/bin/openconnect" ]] || { print -u2 "OpenConnect did not install bin/openconnect"; exit 1; }
 
 if /usr/bin/find "$stage" -type l -print -quit | grep -q .; then
@@ -156,13 +170,49 @@ if /usr/bin/find "$stage" -type l -print -quit | grep -q .; then
   exit 1
 fi
 
+is_expected_dylib() {
+  local needle="$1"
+  for item in "${expected_dylibs[@]}"; do [[ "$item" == "$needle" ]] && return 0; done
+  return 1
+}
+
+rewrite_dependencies() {
+  local macho="$1" dependency basename
+  while IFS= read -r dependency; do
+    [[ -n "$dependency" ]] || continue
+    basename="${dependency:t}"
+    case "$dependency" in
+      /usr/lib/*|/System/Library/*|/usr/libexec/*) continue ;;
+      @rpath/*)
+        is_expected_dylib "$basename" || { print -u2 "unlocked @rpath dependency $dependency in $macho"; exit 1; }
+        [[ -f "$stage/lib/$basename" ]] || { print -u2 "unresolved @rpath dependency $dependency"; exit 1; }
+        ;;
+      /opt/homebrew/*|/usr/local/*)
+        print -u2 "Homebrew dependency is forbidden: $dependency"; exit 1 ;;
+      *)
+        is_expected_dylib "$basename" || { print -u2 "unlocked dependency $dependency in $macho"; exit 1; }
+        [[ -f "$stage/lib/$basename" ]] || { print -u2 "unresolved dependency $dependency"; exit 1; }
+        install_name_tool -change "$dependency" "@rpath/$basename" "$macho"
+        ;;
+    esac
+  done < <(otool -L "$macho" | tail -n +2 | awk '{print $1}')
+}
+
+if file "$stage/bin/openconnect" | grep -q 'Mach-O'; then
+  install_name_tool -add_rpath '@executable_path/../lib' "$stage/bin/openconnect" 2>/dev/null || true
+fi
+
 for macho in "$stage/bin/openconnect" "$stage/lib"/*.dylib(N); do
   [[ -f "$macho" ]] || continue
   if file "$macho" | grep -q 'Mach-O'; then
-    install_name_tool -add_rpath '@executable_path/../lib' "$stage/bin/openconnect" 2>/dev/null || true
+    rewrite_dependencies "$macho"
     if [[ "$macho" == *.dylib ]]; then
       install_name_tool -id "@rpath/${macho:t}" "$macho"
     fi
+    lipo_info="$(lipo -info "$macho")"
+    [[ "$lipo_info" == *"$arch"* ]] || { print -u2 "wrong native architecture: $macho"; exit 1; }
+    other_arch="x86_64"; [[ "$arch" == x86_64 ]] && other_arch="arm64"
+    [[ "$lipo_info" != *"$other_arch"* ]] || { print -u2 "native payload contains unexpected architecture: $macho"; exit 1; }
     codesign --force --sign - "$macho"
     minos="$(vtool -show-build "$macho" | awk '/minos/{print $2; exit}')"
     "$PYTHON_BIN" - "$minos" <<'PY' || { print -u2 "runtime Mach-O deployment target is above macOS 13: $macho"; exit 1; }
@@ -173,6 +223,9 @@ except Exception:
   raise SystemExit(1)
 raise SystemExit(0 if (major, minor) <= (13, 0) else 1)
 PY
+    if [[ "$macho" == *.dylib ]]; then
+      otool -D "$macho" | tail -n +2 | grep -qx "@rpath/${macho:t}" || { print -u2 "unexpected dylib id: $macho"; exit 1; }
+    fi
   fi
 done
 
