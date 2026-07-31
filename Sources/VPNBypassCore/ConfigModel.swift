@@ -23,6 +23,7 @@ enum RoutingMode: String, Codable {
 enum VPNType: String, Codable {
     case globalProtect = "GlobalProtect"
     case ciscoAnyConnect = "Cisco AnyConnect"
+    case openConnect = "OpenConnect"
     case openVPN = "OpenVPN"
     case wireGuard = "WireGuard"
     case tailscale = "Tailscale (Exit Node)"
@@ -38,7 +39,7 @@ enum VPNType: String, Codable {
         switch self {
         case .globalProtect, .paloAlto: return "shield.lefthalf.filled"
         case .ciscoAnyConnect: return "network.badge.shield.half.filled"
-        case .openVPN: return "lock.shield"
+        case .openConnect, .openVPN: return "lock.shield"
         case .wireGuard: return "key.fill"
         case .tailscale: return "link.circle.fill"
         case .fortinet: return "shield.checkered"
@@ -180,7 +181,8 @@ struct Config: Codable {
         case .bypass, .custom:
             defaultRouteId = vpnRoute.id
             for d in domains where d.enabled {
-                rules.append(Rule(matchType: d.isCIDR ? .cidr : .domain, pattern: d.domain, routeId: directRoute.id, order: order))
+                let matchType: MatchType = d.isCIDR ? .cidr : (d.isWildcard ? .suffix : .domain)
+                rules.append(Rule(matchType: matchType, pattern: d.domain, routeId: directRoute.id, order: order))
                 order += 1
             }
             for s in services where s.enabled {
@@ -212,7 +214,8 @@ struct Config: Codable {
     ///     domain onto the OS default). Derive rules and REMAP their routeId onto the
     ///     routes the config already has (by egress), so existing route ids/names
     ///     (e.g. a renamed VPN) are preserved and no rule dangles.
-    /// Idempotent: a config that already has rules (or nothing to route) is unchanged.
+    /// A completely empty config still receives the two required system routes;
+    /// it simply has no fabricated rules. Idempotent once the route model exists.
     /// Does NOT set routingMode — the caller flips that after (derive reads the
     /// pre-switch mode to pick bypass-vs-vpnOnly rule semantics).
     func preparedForCustomMode() -> Config {
@@ -222,14 +225,16 @@ struct Config: Codable {
         // Already has a rule model → leave it entirely untouched (idempotent re-entry;
         // never clobber a user's edited rules). Only derive when rules are EMPTY.
         guard c.rules.isEmpty else { return c }
-        // Nothing to route → start Custom empty (a valid choice; don't fabricate a model).
-        let hasRoutableLists = !c.domains.isEmpty
-            || c.services.contains { $0.enabled }
-            || c.inverseDomains.contains { $0.enabled }
-        guard hasRoutableLists else { return c }
 
         let hasSystemRoutes = c.routes.contains { $0.egress == .vpnDefault }
             && c.routes.contains { $0.egress == .direct }
+        let hasRoutableLists = !c.domains.isEmpty
+            || c.services.contains { $0.enabled }
+            || c.inverseDomains.contains { $0.enabled }
+        // With both system routes already present, an empty input list legitimately
+        // means zero rules. Without them, keep going so Custom mode is never left
+        // without a selectable Direct/VPN route or a safe VPN default.
+        guard hasRoutableLists || !hasSystemRoutes else { return c }
 
         let derived = Config.derive(
             domains: c.domains, services: c.services,

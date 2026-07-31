@@ -604,6 +604,7 @@ struct RuleEditorSheet: View {
                     formField(label: "Match", required: true) {
                         Picker("", selection: $matchType) {
                             Text("Domain").tag(MatchType.domain)
+                            Text("Suffix").tag(MatchType.suffix)
                             Text("Service").tag(MatchType.service)
                             Text("IP").tag(MatchType.ip)
                             Text("CIDR").tag(MatchType.cidr)
@@ -727,10 +728,17 @@ struct RuleEditorSheet: View {
     }
 
     private func attemptSave() {
-        let effectivePattern = matchType == .service ? selectedServiceId : pattern.trimmingCharacters(in: .whitespaces)
+        var effectivePattern = matchType == .service ? selectedServiceId : pattern.trimmingCharacters(in: .whitespaces)
         guard !effectivePattern.isEmpty else {
             validationError = matchType == .service ? "Select a service." : "Pattern is required."
             return
+        }
+        if matchType == .suffix {
+            guard let normalized = DirectSuffixPlanner.normalize(effectivePattern) else {
+                validationError = "Enter a valid suffix (e.g. *.example.com)."
+                return
+            }
+            effectivePattern = normalized
         }
         // Same validators RouteManager already uses for inverse-domain/CIDR entry
         // (see addInverseDomain) — reused here rather than duplicated, so a malformed

@@ -101,6 +101,31 @@ final class CustomModeEntryTests: XCTestCase {
         XCTAssertTrue(c.rules.isEmpty, "nothing to route -> Custom starts empty (no fabricated rules)")
     }
 
+    func testEmptyConfigCreatesSystemRoutesAndSafeDefault() {
+        var cfg = RouteManager.Config()
+        cfg.routingMode = .bypass
+        cfg.schemaVersion = 1
+        cfg.routes = []
+        cfg.rules = []
+        cfg.domains = []
+        cfg.services = []
+        cfg.inverseDomains = []
+        cfg.defaultRouteId = nil
+        RouteManager.shared.config = cfg
+
+        RouteManager.shared.setRoutingMode(.custom)
+        let c = RouteManager.shared.config
+        let vpnRoute = c.routes.first { $0.egress == .vpnDefault }
+        let directRoute = c.routes.first { $0.egress == .direct }
+
+        XCTAssertEqual(c.schemaVersion, 2)
+        XCTAssertNotNil(vpnRoute, "Custom mode always needs its Corporate VPN system route")
+        XCTAssertNotNil(directRoute, "Custom mode always needs its Direct system route")
+        XCTAssertEqual(c.routes.count, 2)
+        XCTAssertEqual(c.defaultRouteId, vpnRoute?.id, "unmatched traffic stays on VPN by default")
+        XCTAssertTrue(c.rules.isEmpty, "no input lists means no fabricated rules")
+    }
+
     func testVpnOnlyWithoutRulesDerivesInverseDomainsOntoExistingVPNRoute() {
         var cfg = RouteManager.Config()
         cfg.routingMode = .vpnOnly

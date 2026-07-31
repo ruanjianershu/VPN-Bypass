@@ -2290,6 +2290,17 @@ struct LogsTab: View {
                             .foregroundColor(Theme.textSecondary)
                     }
                 }
+
+                if routeManager.suffixDNSActive {
+                    HStack(spacing: 6) {
+                        Image(systemName: "point.3.connected.trianglepath.dotted")
+                            .font(.system(size: 10))
+                            .foregroundColor(Theme.success)
+                        Text("Suffix DNS: active (\(routeManager.suffixDNSRuleCount) rule\(routeManager.suffixDNSRuleCount == 1 ? "" : "s"))")
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundColor(Theme.success)
+                    }
+                }
                 
                 if let lastUpdate = routeManager.lastUpdate {
                     HStack(spacing: 6) {

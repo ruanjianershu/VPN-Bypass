@@ -113,10 +113,9 @@ final class ConfigDeriveEdgeCaseTests: XCTestCase {
 
     // MARK: - preparedForCustomMode(): empty lists
 
-    /// Nothing to route (empty domains/services/inverseDomains) → preparedForCustomMode
-    /// bumps schemaVersion but returns EARLY, before ever touching `routes` — it does
-    /// NOT fabricate the vpn/direct pair when there was nothing to route.
-    func testPreparedForCustomModeWithEmptyListsLeavesRoutesEmptyAndOnlyBumpsSchemaVersion() {
+    /// Nothing to route still needs the two system routes in Custom mode. The safe
+    /// default is VPN, while the rule list remains empty until the user adds one.
+    func testPreparedForCustomModeWithEmptyListsCreatesSafeSystemRoutes() {
         var cfg = RouteManager.Config()
         cfg.schemaVersion = 1
         cfg.routingMode = .bypass
@@ -128,11 +127,15 @@ final class ConfigDeriveEdgeCaseTests: XCTestCase {
         cfg.defaultRouteId = nil
 
         let result = cfg.preparedForCustomMode()
+        let vpnRoute = result.routes.first { $0.egress == .vpnDefault }
+        let directRoute = result.routes.first { $0.egress == .direct }
 
         XCTAssertEqual(result.schemaVersion, 2, "schemaVersion still bumps even with nothing to route")
         XCTAssertTrue(result.rules.isEmpty)
-        XCTAssertTrue(result.routes.isEmpty, "no routes are fabricated when there is nothing to route")
-        XCTAssertNil(result.defaultRouteId)
+        XCTAssertNotNil(vpnRoute, "Custom mode always has a selectable VPN route")
+        XCTAssertNotNil(directRoute, "Custom mode always has a selectable Direct route")
+        XCTAssertEqual(result.routes.count, 2)
+        XCTAssertEqual(result.defaultRouteId, vpnRoute?.id, "unmatched traffic stays on VPN")
     }
 
     // MARK: - preparedForCustomMode(): remap onto existing route ids

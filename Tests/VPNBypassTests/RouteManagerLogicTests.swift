@@ -329,6 +329,10 @@ final class RouteManagerLogicTests: XCTestCase {
         XCTAssertFalse(RouteManager.VPNType.ciscoAnyConnect.icon.isEmpty)
     }
 
+    func testVPNTypeIconOpenConnect() {
+        XCTAssertFalse(RouteManager.VPNType.openConnect.icon.isEmpty)
+    }
+
     func testVPNTypeIconOpenVPN() {
         XCTAssertFalse(RouteManager.VPNType.openVPN.icon.isEmpty)
     }
@@ -491,6 +495,7 @@ final class RouteManagerLogicTests: XCTestCase {
     func testVPNTypeRawValues() {
         XCTAssertEqual(RouteManager.VPNType.globalProtect.rawValue, "GlobalProtect")
         XCTAssertEqual(RouteManager.VPNType.ciscoAnyConnect.rawValue, "Cisco AnyConnect")
+        XCTAssertEqual(RouteManager.VPNType.openConnect.rawValue, "OpenConnect")
         XCTAssertEqual(RouteManager.VPNType.openVPN.rawValue, "OpenVPN")
         XCTAssertEqual(RouteManager.VPNType.wireGuard.rawValue, "WireGuard")
         XCTAssertEqual(RouteManager.VPNType.tailscale.rawValue, "Tailscale (Exit Node)")

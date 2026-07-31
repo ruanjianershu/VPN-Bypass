@@ -458,7 +458,7 @@ final class RoutingModeTests: XCTestCase {
 final class VPNTypeTests: XCTestCase {
 
     private static let allCases: [RouteManager.VPNType] = [
-        .globalProtect, .ciscoAnyConnect, .openVPN, .wireGuard,
+        .globalProtect, .ciscoAnyConnect, .openConnect, .openVPN, .wireGuard,
         .tailscale, .fortinet, .zscaler, .cloudflareWARP,
         .paloAlto, .pulseSecure, .checkPoint, .unknown
     ]
@@ -486,8 +486,8 @@ final class VPNTypeTests: XCTestCase {
     }
 
     func testExpectedCaseCount() {
-        // 12 cases: 11 named VPN types + unknown
-        XCTAssertEqual(Self.allCases.count, 12)
+        // 13 cases: 12 named VPN types + unknown
+        XCTAssertEqual(Self.allCases.count, 13)
     }
 
     func testCodableRoundTripAllCases() throws {
@@ -514,6 +514,7 @@ final class VPNTypeTests: XCTestCase {
     func testSpecificRawValues() {
         XCTAssertEqual(RouteManager.VPNType.globalProtect.rawValue, "GlobalProtect")
         XCTAssertEqual(RouteManager.VPNType.ciscoAnyConnect.rawValue, "Cisco AnyConnect")
+        XCTAssertEqual(RouteManager.VPNType.openConnect.rawValue, "OpenConnect")
         XCTAssertEqual(RouteManager.VPNType.openVPN.rawValue, "OpenVPN")
         XCTAssertEqual(RouteManager.VPNType.wireGuard.rawValue, "WireGuard")
         XCTAssertEqual(RouteManager.VPNType.tailscale.rawValue, "Tailscale (Exit Node)")
@@ -529,6 +530,7 @@ final class VPNTypeTests: XCTestCase {
     func testSpecificIcons() {
         XCTAssertEqual(RouteManager.VPNType.globalProtect.icon, "shield.lefthalf.filled")
         XCTAssertEqual(RouteManager.VPNType.paloAlto.icon, "shield.lefthalf.filled")
+        XCTAssertEqual(RouteManager.VPNType.openConnect.icon, "lock.shield")
         XCTAssertEqual(RouteManager.VPNType.wireGuard.icon, "key.fill")
         XCTAssertEqual(RouteManager.VPNType.tailscale.icon, "link.circle.fill")
         XCTAssertEqual(RouteManager.VPNType.zscaler.icon, "cloud.fill")

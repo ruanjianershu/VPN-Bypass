@@ -325,6 +325,108 @@ class HelperTool: NSObject, HelperProtocol {
             reply(false)
         }
     }
+
+    // MARK: - Scoped Resolver Management
+
+    func syncResolverFiles(
+        suffixes: [String],
+        port: Int,
+        withReply reply: @escaping (Bool, String?) -> Void
+    ) {
+        guard ResolverFilePolicy.isAllowedPort(port),
+              suffixes.count <= 512,
+              suffixes.allSatisfy(ResolverFilePolicy.isValidSuffix) else {
+            reply(false, "Invalid resolver suffix or port")
+            return
+        }
+
+        let desired = Set(suffixes)
+        let directory = "/etc/resolver"
+        let fileManager = FileManager.default
+        let content = """
+        \(HelperConstants.resolverMarker)
+        nameserver 127.0.0.1
+        port \(port)
+        timeout 1
+
+        """
+
+        do {
+            if !fileManager.fileExists(atPath: directory) {
+                if desired.isEmpty {
+                    reply(true, nil)
+                    return
+                }
+                try fileManager.createDirectory(
+                    atPath: directory,
+                    withIntermediateDirectories: true,
+                    attributes: [
+                        .posixPermissions: 0o755,
+                        .ownerAccountID: 0,
+                        .groupOwnerAccountID: 0
+                    ]
+                )
+            }
+
+            let filenames = try fileManager.contentsOfDirectory(atPath: directory)
+            var existing: [String: String] = [:]
+            var regularFiles: Set<String> = []
+            for filename in filenames {
+                guard ResolverFilePolicy.isValidSuffix(filename) else { continue }
+                let path = (directory as NSString).appendingPathComponent(filename)
+                let attributes = try? fileManager.attributesOfItem(atPath: path)
+                guard attributes?[.type] as? FileAttributeType == .typeRegular,
+                      let current = try? String(contentsOfFile: path, encoding: .utf8) else {
+                    continue
+                }
+                regularFiles.insert(filename)
+                existing[filename] = current
+            }
+
+            // Never replace another tool's resolver file. Report the collision
+            // before mutating anything so the operation is all-or-nothing.
+            for suffix in desired {
+                if regularFiles.contains(suffix),
+                   let current = existing[suffix],
+                   current != content,
+                   !current.hasPrefix(HelperConstants.resolverMarker + "\n") {
+                    reply(false, "Resolver file collision: /etc/resolver/\(suffix)")
+                    return
+                }
+            }
+
+            var changed = false
+            for (filename, current) in existing
+                where current.hasPrefix(HelperConstants.resolverMarker + "\n")
+                    && !desired.contains(filename) {
+                let path = (directory as NSString).appendingPathComponent(filename)
+                try fileManager.removeItem(atPath: path)
+                changed = true
+            }
+
+            for suffix in desired where existing[suffix] != content {
+                let path = (directory as NSString).appendingPathComponent(suffix)
+                try content.write(toFile: path, atomically: true, encoding: .utf8)
+                try fileManager.setAttributes(
+                    [
+                        .posixPermissions: 0o644,
+                        .ownerAccountID: 0,
+                        .groupOwnerAccountID: 0
+                    ],
+                    ofItemAtPath: path
+                )
+                changed = true
+            }
+
+            if changed {
+                flushDNSCache(withReply: { _ in reply(true, nil) })
+            } else {
+                reply(true, nil)
+            }
+        } catch {
+            reply(false, "Failed to synchronize /etc/resolver: \(error.localizedDescription)")
+        }
+    }
     
     // MARK: - Version
     

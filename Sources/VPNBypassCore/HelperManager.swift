@@ -741,6 +741,39 @@ final class HelperManager: ObservableObject {
         if result == fallback { dropXPCConnection() }
         return result
     }
+
+    func syncResolverFiles(
+        suffixes: [String],
+        port: Int = HelperConstants.suffixDNSPort
+    ) async -> (success: Bool, error: String?) {
+        guard helperState.isReady else {
+            return (false, "Helper not ready (\(helperState.statusText))")
+        }
+        guard ResolverFilePolicy.isAllowedPort(port),
+              suffixes.allSatisfy(ResolverFilePolicy.isValidSuffix) else {
+            return (false, "Invalid scoped resolver configuration")
+        }
+
+        let connection = getOrCreateConnection()
+        let fallback: (Bool, String?) = (false, "XPC timeout after \(Int(xpcTimeout))s")
+        let result = await withXPCDeadline(seconds: xpcTimeout, fallback: fallback) { once in
+            let proxy = connection.remoteObjectProxyWithErrorHandler { error in
+                once.complete((false, "XPC error: \(error.localizedDescription)"))
+            } as? HelperProtocol
+
+            guard let helper = proxy else {
+                once.complete((false, "Failed to create XPC proxy"))
+                return
+            }
+
+            helper.syncResolverFiles(suffixes: suffixes, port: port) { success, error in
+                once.complete((success, error))
+            }
+        }
+
+        if result == fallback { dropXPCConnection() }
+        return result
+    }
 }
 
 // MARK: - XPC Deadline (hard timeout via DispatchQueue timer)

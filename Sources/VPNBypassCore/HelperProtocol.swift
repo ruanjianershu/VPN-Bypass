@@ -62,6 +62,14 @@ protocol HelperProtocol {
     /// Flush DNS cache after hosts file changes
     /// - Parameter reply: Callback with success status
     func flushDNSCache(withReply reply: @escaping (Bool) -> Void)
+
+    /// Synchronize marker-owned scoped resolver files for suffix-direct DNS.
+    /// The helper validates suffixes and port again at the privilege boundary.
+    func syncResolverFiles(
+        suffixes: [String],
+        port: Int,
+        withReply reply: @escaping (Bool, String?) -> Void
+    )
     
     /// Get the installed helper version
     /// - Parameter reply: Callback with version string
@@ -87,10 +95,15 @@ struct HelperConstants {
     // self-heals a missing/stale pin by reinstalling. Bumped from 1.7.0 so existing
     // (possibly pin-less, identifier-only) helpers detect the mismatch and reinstall to
     // the fail-closed + guaranteed-pin build.
-    static let helperVersion = "1.8.0"
+    // 1.9.0: helper owns scoped /etc/resolver files for suffix-direct DNS,
+    // validates every suffix again at the privilege boundary, and removes only
+    // files carrying its exact marker.
+    static let helperVersion = "1.9.0"
     static let bundleID = "com.geiserx.vpnbypass.helper"
     static let hostMarkerStart = "# VPN-BYPASS-MANAGED - START"
     static let hostMarkerEnd = "# VPN-BYPASS-MANAGED - END"
+    static let resolverMarker = "# com.geiserx.vpnbypass suffix-direct"
+    static let suffixDNSPort = 53_535
 
     /// The main app's code-signing identifier (ad-hoc). Under ad-hoc signing this string
     /// alone is forgeable (`codesign -s - -i com.geiserx.vpn-bypass`), so as of 1.8.0 the
@@ -105,6 +118,57 @@ struct HelperConstants {
     /// guarantees the pin so a correctly-installed helper always has it. A missing/stale
     /// pin is recovered by reinstall (readiness gate), never accepted as identifier-only.
     static let cdhashPinPath = "/Library/PrivilegedHelperTools/com.geiserx.vpnbypass.helper.cdhash"
+}
+
+enum ResolverFilePolicy {
+    static func isAllowedPort(_ port: Int) -> Bool {
+        port == HelperConstants.suffixDNSPort
+    }
+
+    static func isValidSuffix(_ suffix: String) -> Bool {
+        guard suffix == suffix.lowercased(),
+              !suffix.isEmpty,
+              suffix.utf8.count <= 253,
+              suffix != "local",
+              suffix != "localhost",
+              !suffix.contains("*"),
+              !suffix.contains(":"),
+              !suffix.contains("/"),
+              !suffix.contains("\\") else {
+            return false
+        }
+
+        let labels = suffix.split(separator: ".", omittingEmptySubsequences: false)
+        guard !labels.isEmpty,
+              labels.allSatisfy({ label in
+                  guard !label.isEmpty,
+                        label.utf8.count <= 63,
+                        label.first != "-",
+                        label.last != "-" else {
+                      return false
+                  }
+                  return label.utf8.allSatisfy {
+                      ($0 >= 97 && $0 <= 122)
+                          || ($0 >= 48 && $0 <= 57)
+                          || $0 == 45
+                  }
+              }) else {
+            return false
+        }
+
+        if labels.count == 4,
+           labels.allSatisfy({
+               guard !$0.isEmpty,
+                     $0.allSatisfy(\.isNumber),
+                     let octet = Int($0) else {
+                   return false
+               }
+               return (0...255).contains(octet)
+           }) {
+            return false
+        }
+        return true
+    }
 }
 
 // MARK: - Helper Authorization Policy (pure, testable seam)

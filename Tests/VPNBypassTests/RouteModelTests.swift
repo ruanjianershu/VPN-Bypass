@@ -57,6 +57,27 @@ final class RouteModelTests: XCTestCase {
         XCTAssertEqual(d.rules.map(\.order).sorted(), Array(0..<d.rules.count))
     }
 
+    func testDeriveBypassPreservesLegacyWildcardAsSuffixRule() {
+        let domains = [
+            RouteManager.DomainEntry(
+                domain: "*.example.com",
+                enabled: true,
+                isWildcard: true
+            )
+        ]
+
+        let derived = RouteManager.Config.derive(
+            domains: domains,
+            services: [],
+            mode: .bypass,
+            inverseDomains: [],
+            proxy: RouteManager.ProxyConfig()
+        )
+
+        XCTAssertEqual(derived.rules.first?.matchType, .suffix)
+        XCTAssertEqual(derived.rules.first?.pattern, "*.example.com")
+    }
+
     func testDeriveVPNOnlyMapsInverseToVPNWithDirectDefault() {
         let inverse = [RouteManager.DomainEntry(domain: "intranet.corp", enabled: true)]
         let d = RouteManager.Config.derive(domains: [], services: [], mode: .vpnOnly, inverseDomains: inverse, proxy: RouteManager.ProxyConfig())

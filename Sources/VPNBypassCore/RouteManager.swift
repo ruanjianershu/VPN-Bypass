@@ -31,6 +31,8 @@ final class RouteManager: ObservableObject {
     @Published var nextDNSRefresh: Date?
     @Published var isTestingProxy = false
     @Published var proxyTestResult: ProxyTestResult?
+    @Published private(set) var suffixDNSActive = false
+    @Published private(set) var suffixDNSRuleCount = 0
     
     struct ProxyTestResult {
         let success: Bool
@@ -58,6 +60,14 @@ final class RouteManager: ObservableObject {
     var pendingReroute = false
     var pendingRerouteReason: String?
     private var lastTailscaleSelfFingerprint: String?
+    private var suffixDNSProxy: SuffixDNSProxy?
+    private var suffixDNSState: SuffixDNSLifecyclePlanner.State?
+    private var suffixDNSUpstreamRoutes: Set<String> = []
+    private var suffixDNSSessionID: UUID?
+    private var suffixDNSAliases: Set<String> = []
+    private var suffixDNSCleanupComplete = false
+    private var suffixDNSReconcileInProgress = false
+    private var suffixDNSReconcilePending = false
     
     
     private var dnsCacheURL: URL {
@@ -509,6 +519,8 @@ final class RouteManager: ObservableObject {
             // Notify after cleanup so notification reflects actual state
             NotificationManager.shared.notifyVPNDisconnected(wasInterface: oldInterface, routesRemaining: activeRoutes.count)
         }
+
+        await reconcileSuffixDNS()
     }
     
     private func detectVPNInterface() async -> (connected: Bool, interface: String?, type: VPNType?) {
@@ -529,41 +541,8 @@ final class RouteManager: ObservableObject {
             return vpnType  // Keep existing type if command fails
         }
         
-        let output = result.output.lowercased()
-        
-        // Check for known VPN processes
-        if output.contains("globalprotect") || output.contains("pangpa") || output.contains("pangps") {
-            return .globalProtect
-        }
-        if output.contains("vpnagent") || output.contains("cisco") || output.contains("anyconnect") || output.contains("secureclient") {
-            return .ciscoAnyConnect
-        }
-        if output.contains("openvpn") {
-            return .openVPN
-        }
-        if output.contains("wireguard") || output.contains("wg-go") {
-            return .wireGuard
-        }
-        if output.contains("forticlient") || output.contains("fortitray") || output.contains("fctservctl") {
-            return .fortinet
-        }
-        if output.contains("zscaler") || output.contains("zstunnel") || output.contains("zsatunnel") ||
-           output.contains("trptunnel") || output.contains("upmservicecontroller") {
-            return .zscaler
-        }
-        if output.contains("cloudflare") || output.contains("warp-cli") || output.contains("warp-svc") {
-            return .cloudflareWARP
-        }
-        if output.contains("pulsesecure") || output.contains("dsaccessservice") || output.contains("pulseuisvc") {
-            return .pulseSecure
-        }
-        if output.contains("endpoint_security_vpn") || output.contains("tracsrvwrapper") ||
-           output.contains("cpdaapp") || output.contains("cpefrd") {
-            return .checkPoint
-        }
-        // Tailscale is handled separately via exit node detection
-        
-        return nil
+        // Tailscale is handled separately via exit-node detection.
+        return VPNProcessDetector.classify(result.output)
     }
     
     private func detectVPNViaIfconfig(hintType: VPNType?) async -> (connected: Bool, interface: String?, type: VPNType?) {
@@ -984,6 +963,7 @@ final class RouteManager: ObservableObject {
 
         // P1: start/stop proxy-route listeners to match config (no-op without proxy routes).
         await reconcileProxyListeners()
+        await reconcileSuffixDNS()
     }
     
     func refreshStatus() {
@@ -3444,7 +3424,11 @@ final class RouteManager: ObservableObject {
     /// copied across the mutation surfaces — every per-site policy is an explicit argument.
     func reconcileAfterConfigChange(reconcileListeners: Bool, reapplyRoutes: Bool, sendNotification: Bool = false) async {
         if reconcileListeners { await reconcileProxyListeners() }
-        if reapplyRoutes { await detectAndApplyRoutesAsync(sendNotification: sendNotification) }
+        if reapplyRoutes {
+            await detectAndApplyRoutesAsync(sendNotification: sendNotification)
+        } else {
+            await reconcileSuffixDNS()
+        }
     }
 
     /// Start/stop proxy-route listeners to match the current config (P1,
@@ -3459,6 +3443,236 @@ final class RouteManager: ObservableObject {
         }
         let iface = await detectPhysicalInterface()
         ProxyListenerManager.shared.reconcile(routes: listenerRoutesRespectingGPShadow(), boundInterface: iface)
+    }
+
+    func reconcileSuffixDNS() async {
+        if suffixDNSReconcileInProgress {
+            suffixDNSReconcilePending = true
+            return
+        }
+        suffixDNSReconcileInProgress = true
+        await reconcileSuffixDNSInternal()
+        suffixDNSReconcileInProgress = false
+
+        if suffixDNSReconcilePending {
+            suffixDNSReconcilePending = false
+            await reconcileSuffixDNS()
+        }
+    }
+
+    private func reconcileSuffixDNSInternal() async {
+        let desired = SuffixDNSLifecyclePlanner.desiredState(
+            customRoutingActive: Self.usesCustomEngine(
+                schemaVersion: config.schemaVersion,
+                routingMode: config.routingMode
+            ),
+            isVPNConnected: isVPNConnected,
+            helperReady: HelperManager.shared.isHelperInstalled,
+            localGateway: localGateway,
+            rules: config.rules,
+            routes: config.routes,
+            detectedDNS: detectedDNSServer,
+            fallbackDNS: config.fallbackDNS
+        )
+
+        guard let desired else {
+            await stopSuffixDNS()
+            return
+        }
+        if suffixDNSState == desired, suffixDNSProxy != nil {
+            return
+        }
+
+        await stopSuffixDNS()
+
+        var usableUpstreams: [String] = []
+        var ownedUpstreamRoutes: Set<String> = []
+        for server in desired.upstreamServers {
+            let result = await HelperManager.shared.addRoute(
+                destination: server,
+                gateway: desired.localGateway
+            )
+            if result.success {
+                usableUpstreams.append(server)
+                ownedUpstreamRoutes.insert(server)
+            } else {
+                log(.warning, "Suffix DNS upstream \(server) could not be routed direct: \(result.error ?? "unknown")")
+            }
+        }
+        guard !usableUpstreams.isEmpty else {
+            log(.error, "Suffix DNS disabled: no upstream DNS server could be routed direct")
+            return
+        }
+
+        let gateway = desired.localGateway
+        let activeUpstreams = usableUpstreams
+        let sessionID = UUID()
+        let handler = SuffixDNSRequestHandler(
+            suffixes: desired.suffixes,
+            exchange: { query in
+                try await DNSUpstreamClient.exchange(query: query, servers: activeUpstreams)
+            },
+            installRoute: { address, _ in
+                let result = await HelperManager.shared.addRoute(
+                    destination: address,
+                    gateway: gateway
+                )
+                if !result.success {
+                    await RouteManager.shared.log(
+                        .warning,
+                        "Suffix DNS route failed for \(address): \(result.error ?? "unknown")"
+                    )
+                }
+                return result.success
+            },
+            removeRoute: { address in
+                let result = await HelperManager.shared.removeRoute(destination: address)
+                if !result.success {
+                    await RouteManager.shared.log(
+                        .warning,
+                        "Suffix DNS route cleanup failed for \(address): \(result.error ?? "unknown")"
+                    )
+                }
+                return result.success
+            },
+            registerAliases: { aliases in
+                await RouteManager.shared.registerSuffixDNSAliases(
+                    aliases,
+                    sessionID: sessionID
+                )
+            }
+        )
+        let proxy = SuffixDNSProxy(handler: handler)
+
+        do {
+            try await Task.detached { try proxy.start() }.value
+        } catch {
+            log(.error, "Suffix DNS listener failed to start: \(error.localizedDescription)")
+            let failedDynamicRoutes = await proxy.stop()
+            let cleanupTargets = ownedUpstreamRoutes.union(failedDynamicRoutes)
+            if !cleanupTargets.isEmpty {
+                let cleanup = await HelperManager.shared.removeRoutesBatch(
+                    destinations: Array(cleanupTargets)
+                )
+                suffixDNSUpstreamRoutes.formUnion(cleanup.failedDestinations)
+            }
+            return
+        }
+
+        let sync = await HelperManager.shared.syncResolverFiles(suffixes: desired.suffixes)
+        guard sync.success else {
+            log(.error, "Scoped resolver setup failed: \(sync.error ?? "unknown")")
+            let failedDynamicRoutes = await proxy.stop()
+            let cleanupTargets = ownedUpstreamRoutes.union(failedDynamicRoutes)
+            if !cleanupTargets.isEmpty {
+                let cleanup = await HelperManager.shared.removeRoutesBatch(
+                    destinations: Array(cleanupTargets)
+                )
+                suffixDNSUpstreamRoutes.formUnion(cleanup.failedDestinations)
+            }
+            return
+        }
+
+        suffixDNSProxy = proxy
+        suffixDNSState = desired
+        suffixDNSSessionID = sessionID
+        suffixDNSAliases.removeAll()
+        suffixDNSUpstreamRoutes.formUnion(ownedUpstreamRoutes)
+        suffixDNSCleanupComplete = false
+        suffixDNSActive = true
+        suffixDNSRuleCount = desired.suffixes.count
+        log(.success, "Suffix DNS direct routing active for \(desired.suffixes.count) suffix rule(s) on 127.0.0.1:\(HelperConstants.suffixDNSPort)")
+    }
+
+    private func stopSuffixDNS() async {
+        let hadActiveState = suffixDNSProxy != nil
+            || suffixDNSState != nil
+            || !suffixDNSUpstreamRoutes.isEmpty
+
+        suffixDNSSessionID = nil
+        suffixDNSAliases.removeAll()
+        if hadActiveState || !suffixDNSCleanupComplete {
+            let sync = await HelperManager.shared.syncResolverFiles(suffixes: [])
+            suffixDNSCleanupComplete = sync.success
+            if !sync.success, HelperManager.shared.isHelperInstalled {
+                log(.warning, "Scoped resolver cleanup failed: \(sync.error ?? "unknown")")
+            }
+        }
+
+        let proxy = suffixDNSProxy
+        suffixDNSProxy = nil
+        suffixDNSState = nil
+        if let proxy {
+            let failedDynamicRoutes = await proxy.stop()
+            suffixDNSUpstreamRoutes.formUnion(failedDynamicRoutes)
+        }
+
+        if !suffixDNSUpstreamRoutes.isEmpty {
+            let result = await HelperManager.shared.removeRoutesBatch(
+                destinations: Array(suffixDNSUpstreamRoutes)
+            )
+            if result.failureCount > 0 {
+                log(.warning, "Suffix DNS upstream route cleanup left \(result.failureCount) route(s)")
+            }
+            suffixDNSUpstreamRoutes = Set(result.failedDestinations)
+        }
+
+        if hadActiveState {
+            log(.info, "Suffix DNS direct routing stopped")
+        }
+        suffixDNSActive = false
+        suffixDNSRuleCount = 0
+    }
+
+    private func registerSuffixDNSAliases(
+        _ aliases: [String],
+        sessionID: UUID
+    ) async -> Bool {
+        guard suffixDNSSessionID == sessionID,
+              let state = suffixDNSState,
+              suffixDNSProxy != nil else {
+            return false
+        }
+
+        let normalized = aliases.compactMap(DirectSuffixPlanner.normalize)
+        guard normalized.count == aliases.count else {
+            log(.warning, "Suffix DNS rejected a malformed CNAME target")
+            return false
+        }
+        let existing = Set(state.suffixes).union(suffixDNSAliases)
+        let additions = Set(normalized).filter {
+            !SuffixDNSRequestHandler.matches($0, suffixes: existing)
+        }
+        guard !additions.isEmpty else { return true }
+
+        let merged = existing.union(additions)
+        guard merged.count <= 512 else {
+            log(.warning, "Suffix DNS CNAME resolver limit reached; refusing \(additions.count) alias(es)")
+            return false
+        }
+
+        let sync = await HelperManager.shared.syncResolverFiles(suffixes: merged.sorted())
+        guard suffixDNSSessionID == sessionID else {
+            let repairSuffixes: [String]
+            if suffixDNSSessionID != nil, let currentState = suffixDNSState {
+                repairSuffixes = Set(currentState.suffixes)
+                    .union(suffixDNSAliases)
+                    .sorted()
+            } else {
+                repairSuffixes = []
+            }
+            _ = await HelperManager.shared.syncResolverFiles(suffixes: repairSuffixes)
+            return false
+        }
+        guard sync.success else {
+            log(.warning, "Suffix DNS CNAME resolver setup failed: \(sync.error ?? "unknown")")
+            return false
+        }
+
+        suffixDNSAliases.formUnion(additions)
+        suffixDNSCleanupComplete = false
+        log(.info, "Suffix DNS registered \(additions.count) CNAME alias resolver(s)")
+        return true
     }
 
     /// `config.routes` with any Tailscale-peer route whose IP is inside GlobalProtect's
@@ -3845,6 +4059,7 @@ final class RouteManager: ObservableObject {
     func cleanupOnQuit() async {
         log(.info, "Cleaning up on quit...")
         ProxyListenerManager.shared.stopAll()
+        await stopSuffixDNS()
         // Always remove active routes (especially critical for VPN Only catch-alls)
         if !activeRoutes.isEmpty {
             await removeAllRoutes()
