@@ -6,9 +6,9 @@ final class OpenConnectCommandPolicyTests: XCTestCase {
     private let runtimeRoot = "/Library/PrivilegedHelperTools/com.geiserx.vpnbypass.openconnect-runtime"
 
     func testCommandContainsNoPasswordAndUsesTrustedPaths() throws {
-        let request = OpenConnectStartRequest.fixture
+        let request = OpenConnectAuthenticatedStartRequest.fixture
         let command = try OpenConnectCommandPolicy.build(
-            request: request,
+            authenticatedRequest: request,
             runtimeRoot: runtimeRoot
         )
 
@@ -41,12 +41,15 @@ final class OpenConnectCommandPolicyTests: XCTestCase {
             confirmedServerCertificatePin: pin
         )
         let validatedProfile = try profile.validated()
-        let request = OpenConnectStartRequest(
+        let request = OpenConnectAuthenticatedStartRequest(
             sessionID: "session",
             validatedProfile: validatedProfile,
             serverPhysicalRoutes: [.fixture]
         )
-        let command = try OpenConnectCommandPolicy.build(request: request, runtimeRoot: runtimeRoot)
+        let command = try OpenConnectCommandPolicy.build(
+            authenticatedRequest: request,
+            runtimeRoot: runtimeRoot
+        )
         XCTAssertEqual(command.arguments, [
             "--protocol=anyconnect",
             "--non-inter",
@@ -62,7 +65,7 @@ final class OpenConnectCommandPolicyTests: XCTestCase {
     }
 
     func testCommandRejectsUnsafeRuntimeRootsAndInvalidRequests() {
-        let request = OpenConnectStartRequest.fixture
+        let request = OpenConnectAuthenticatedStartRequest.fixture
         for root in [
             "relative/runtime",
             runtimeRoot + "/../escape",
@@ -72,14 +75,14 @@ final class OpenConnectCommandPolicyTests: XCTestCase {
             runtimeRoot + "\t",
             runtimeRoot + String(UnicodeScalar(0x7f)!)
         ] {
-            XCTAssertThrowsError(try OpenConnectCommandPolicy.build(request: request, runtimeRoot: root))
+            XCTAssertThrowsError(try OpenConnectCommandPolicy.build(authenticatedRequest: request, runtimeRoot: root))
         }
 
         let invalidPayload = try! JSONSerialization.data(withJSONObject: [
-            "sessionID": request.sessionID,
-            "endpoint": request.endpoint,
-            "username": request.username,
-            "compatibilityPreset": request.compatibilityPreset.rawValue,
+            "sessionID": request.wireRequest.sessionID,
+            "endpoint": request.wireRequest.endpoint,
+            "username": request.wireRequest.username,
+            "compatibilityPreset": request.wireRequest.compatibilityPreset.rawValue,
             "serverCertificatePin": "no-cert-check",
             "serverPhysicalRoutes": [[
                 "address": "198.51.100.10",
@@ -91,25 +94,53 @@ final class OpenConnectCommandPolicyTests: XCTestCase {
     }
 
     func testCommandPassesFieldsAsSingleArguments() throws {
-        let request = OpenConnectStartRequest(
+        let profile = OpenConnectProfile(
+            serverURL: "https://vpn.example.com",
+            username: "alice --script=/tmp/pwn"
+        )
+        let request = OpenConnectAuthenticatedStartRequest(
             sessionID: "session",
-            endpoint: "https://vpn.example.com",
-            username: "alice --script=/tmp/pwn",
-            compatibilityPreset: .ciscoSecureClient5Mac,
+            validatedProfile: try profile.validated(),
             serverPhysicalRoutes: [.fixture]
         )
-        let command = try OpenConnectCommandPolicy.build(request: request, runtimeRoot: runtimeRoot)
+        let command = try OpenConnectCommandPolicy.build(
+            authenticatedRequest: request,
+            runtimeRoot: runtimeRoot
+        )
         XCTAssertTrue(command.arguments.contains("--user=alice --script=/tmp/pwn"))
+    }
+
+    func testWireDecodedRequestDoesNotHaveCommandPolicyCapability() throws {
+        let profile = OpenConnectProfile(
+            serverURL: "https://vpn.example.com",
+            username: "alice",
+            serverCertificatePin: "pin-sha256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+            confirmedServerCertificatePin: "pin-sha256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+        )
+        let trusted = OpenConnectAuthenticatedStartRequest(
+            sessionID: "session",
+            validatedProfile: try profile.validated(),
+            serverPhysicalRoutes: [.fixture]
+        )
+        let decoded = try OpenConnectStartRequest.decode(try trusted.wireRequest.encoded())
+
+        XCTAssertEqual(decoded.serverCertificatePin, trusted.wireRequest.serverCertificatePin)
+        let command = try OpenConnectCommandPolicy.build(
+            authenticatedRequest: trusted,
+            runtimeRoot: runtimeRoot
+        )
+        XCTAssertTrue(command.arguments.contains { $0.hasPrefix("--servercert=") })
     }
 }
 
-private extension OpenConnectStartRequest {
+private extension OpenConnectAuthenticatedStartRequest {
     static var fixture: Self {
         Self(
             sessionID: "session",
-            endpoint: "https://vpn.example.com/group",
-            username: "alice",
-            compatibilityPreset: .ciscoSecureClient5Mac,
+            validatedProfile: try! OpenConnectProfile(
+                serverURL: "https://vpn.example.com/group",
+                username: "alice"
+            ).validated(),
             serverPhysicalRoutes: [.fixture]
         )
     }

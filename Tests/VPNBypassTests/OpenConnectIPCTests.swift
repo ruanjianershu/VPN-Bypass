@@ -123,15 +123,16 @@ final class OpenConnectIPCTests: XCTestCase {
     }
 
     func testValidatedProfileInitializerAndPinnedWireRoundTrip() throws {
-        let noPinRequest = OpenConnectStartRequest(
+        let noPinRequest = OpenConnectAuthenticatedStartRequest(
             sessionID: "session",
-            endpoint: "https://vpn.example.com",
-            username: "alice",
-            compatibilityPreset: .ciscoSecureClient5Mac,
+            validatedProfile: try OpenConnectProfile(
+                serverURL: "https://vpn.example.com",
+                username: "alice"
+            ).validated(),
             serverPhysicalRoutes: [.fixture]
         )
         let noPinCommand = try OpenConnectCommandPolicy.build(
-            request: noPinRequest,
+            authenticatedRequest: noPinRequest,
             runtimeRoot: "/Library/PrivilegedHelperTools/com.geiserx.vpnbypass.openconnect-runtime"
         )
         XCTAssertFalse(noPinCommand.arguments.contains { $0.hasPrefix("--servercert=") })
@@ -143,24 +144,21 @@ final class OpenConnectIPCTests: XCTestCase {
             confirmedServerCertificatePin: pin
         )
         let trustedProfile = try profile.validated()
-        let trusted = OpenConnectStartRequest(
+        let trusted = OpenConnectAuthenticatedStartRequest(
             sessionID: "session",
             validatedProfile: trustedProfile,
             serverPhysicalRoutes: [.fixture]
         )
         let command = try OpenConnectCommandPolicy.build(
-            request: trusted,
+            authenticatedRequest: trusted,
             runtimeRoot: "/Library/PrivilegedHelperTools/com.geiserx.vpnbypass.openconnect-runtime"
         )
         XCTAssertTrue(command.arguments.contains("--servercert=\(pin)"))
 
-        let wire = try trusted.encoded()
+        let wire = try trusted.wireRequest.encoded()
         let decoded = try OpenConnectStartRequest.decode(wire)
         XCTAssertEqual(decoded.serverCertificatePin, pin)
-        XCTAssertNoThrow(try OpenConnectCommandPolicy.build(
-            request: decoded,
-            runtimeRoot: "/Library/PrivilegedHelperTools/com.geiserx.vpnbypass.openconnect-runtime"
-        ))
+        XCTAssertEqual(decoded.serverCertificatePin, pin)
     }
 
     func testStatusRequiresFailureOnlyInFailedPhaseAndValidTunnelData() throws {

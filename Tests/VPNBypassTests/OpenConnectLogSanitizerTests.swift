@@ -91,6 +91,17 @@ final class OpenConnectLogSanitizerTests: XCTestCase {
         XCTAssertEqual(completed, "[TRUNCATED]\n")
     }
 
+    func testStaticRedactionBoundsEightMiBUnterminatedInputBeforeCopying() {
+        var input = Data(repeating: 0x78, count: 8 * 1024 * 1024)
+        input.append(contentsOf: Data("password=do-not-leak".utf8))
+
+        let output = OpenConnectLogSanitizer.redactData(input, secrets: [Data("do-not-leak".utf8)])
+
+        XCTAssertEqual(output, Data("[TRUNCATED]".utf8))
+        XCTAssertLessThanOrEqual(output.count, OpenConnectLogSanitizer.maximumLineBytes)
+        XCTAssertFalse(output.contains(Data("do-not-leak".utf8)))
+    }
+
     func testExactSecretsSupportOverlapsAndNonUTF8() {
         let output = OpenConnectLogSanitizer.redact(
             Data([0xFF, 0xFE, 0x61, 0x62, 0x63, 0x61, 0x62, 0x63]),

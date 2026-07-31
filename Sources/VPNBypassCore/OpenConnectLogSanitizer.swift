@@ -94,15 +94,42 @@ struct OpenConnectLogSanitizer: Sendable {
 
     private static func sanitize(_ input: Data, secrets: [Data]) -> Data {
         var output = Data()
-        var start = input.startIndex
-        while start < input.endIndex {
-            guard let newline = input[start...].firstIndex(of: 0x0A) else {
-                output.append(sanitizeLine(Data(input[start...]), secrets: secrets))
-                break
+        var line = Data()
+        line.reserveCapacity(maximumLineBytes)
+        var overflowed = false
+
+        // Keep this loop byte-oriented just like `consume(_:)`.  In
+        // particular, never materialize `Data(input[start...])` for an
+        // unterminated line: a peer can send an arbitrarily large diagnostic
+        // chunk and static redaction must remain bounded before sanitizing it.
+        for byte in input {
+            if byte == 0x0A {
+                if overflowed {
+                    output.append(truncationMarker)
+                    output.append(byte)
+                } else {
+                    line.append(byte)
+                    output.append(sanitizeLine(line, secrets: secrets))
+                }
+                line.removeAll(keepingCapacity: true)
+                overflowed = false
+            } else if !overflowed {
+                if line.count < maximumLineBytes {
+                    line.append(byte)
+                } else {
+                    line.removeAll(keepingCapacity: true)
+                    overflowed = true
+                }
             }
-            let end = input.index(after: newline)
-            output.append(sanitizeLine(Data(input[start..<end]), secrets: secrets))
-            start = end
+        }
+
+        guard overflowed || !line.isEmpty else {
+            return output
+        }
+        if overflowed {
+            output.append(truncationMarker)
+        } else {
+            output.append(sanitizeLine(line, secrets: secrets))
         }
         return output
     }

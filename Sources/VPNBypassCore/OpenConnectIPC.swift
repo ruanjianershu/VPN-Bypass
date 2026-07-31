@@ -377,6 +377,65 @@ struct OpenConnectStartRequest: Codable, Equatable, Sendable {
     }
 }
 
+/// A command-launch capability that cannot be produced by decoding a wire
+/// request.  The public constructor only accepts a profile that has already
+/// passed `OpenConnectProfile.validated()`.  Helper-side caller authorization
+/// can create one from an authenticated wire request through the internal
+/// `init(authorizedRequest:)` initializer; keeping that initializer internal
+/// makes the authorization step explicit at the process-service boundary
+/// without pretending that a Codable payload authenticates itself.
+struct OpenConnectAuthenticatedStartRequest: Sendable {
+    let wireRequest: OpenConnectStartRequest
+
+    init(
+        sessionID: String,
+        validatedProfile: ValidatedOpenConnectProfile,
+        serverPhysicalRoutes: [ManagedServerRouteSnapshot] = []
+    ) {
+        self.wireRequest = OpenConnectStartRequest(
+            sessionID: sessionID,
+            validatedProfile: validatedProfile,
+            serverPhysicalRoutes: serverPhysicalRoutes
+        )
+    }
+
+    init(
+        validatedProfile: ValidatedOpenConnectProfile,
+        sessionID: String,
+        serverPhysicalRoutes: [ManagedServerRouteSnapshot] = []
+    ) {
+        self.init(
+            sessionID: sessionID,
+            validatedProfile: validatedProfile,
+            serverPhysicalRoutes: serverPhysicalRoutes
+        )
+    }
+
+    init(
+        validatedProfile: ValidatedOpenConnectProfile,
+        serverPhysicalRoutes: [ManagedServerRouteSnapshot] = []
+    ) {
+        self.init(
+            sessionID: validatedProfile.id.uuidString,
+            validatedProfile: validatedProfile,
+            serverPhysicalRoutes: serverPhysicalRoutes
+        )
+    }
+
+    /// Internal on purpose: only the authenticated Helper process-service
+    /// boundary should call this for a request received over IPC.
+    init(authorizedRequest request: OpenConnectStartRequest) throws {
+        self.wireRequest = try request.validated()
+    }
+}
+
+/// Future Task 8 caller-authentication implementations return this capability
+/// only after checking the XPC audit token and pinned cdhash.  A decoded
+/// `OpenConnectStartRequest` remains data, not authority.
+protocol OpenConnectStartRequestAuthorizing: Sendable {
+    func authorize(_ request: OpenConnectStartRequest) throws -> OpenConnectAuthenticatedStartRequest
+}
+
 enum ManagedOpenConnectPhase: String, Codable, Equatable, Sendable {
     case starting
     case cstpConnected
