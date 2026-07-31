@@ -93,7 +93,11 @@ struct OpenConnectLogSanitizer: Sendable {
     }
 
     private static func sanitize(_ input: Data, secrets: [Data]) -> Data {
-        var output = Data()
+        // Keep the static redaction path bounded just like the streaming
+        // path.  Diagnostics can contain an arbitrary number of short lines;
+        // appending every sanitized line to one Data value would otherwise
+        // let a large peer response grow without limit.
+        var retainedLines = BoundedLineBuffer()
         var line = Data()
         line.reserveCapacity(maximumLineBytes)
         var overflowed = false
@@ -105,11 +109,12 @@ struct OpenConnectLogSanitizer: Sendable {
         for byte in input {
             if byte == 0x0A {
                 if overflowed {
-                    output.append(truncationMarker)
-                    output.append(byte)
+                    var sanitizedLine = truncationMarker
+                    sanitizedLine.append(byte)
+                    retainedLines.append(sanitizedLine)
                 } else {
                     line.append(byte)
-                    output.append(sanitizeLine(line, secrets: secrets))
+                    retainedLines.append(sanitizeLine(line, secrets: secrets))
                 }
                 line.removeAll(keepingCapacity: true)
                 overflowed = false
@@ -123,15 +128,82 @@ struct OpenConnectLogSanitizer: Sendable {
             }
         }
 
-        guard overflowed || !line.isEmpty else {
+        if overflowed {
+            retainedLines.append(truncationMarker)
+        } else if !line.isEmpty {
+            retainedLines.append(sanitizeLine(line, secrets: secrets))
+        }
+
+        return retainedLines.data
+    }
+
+    /// A fixed-capacity FIFO for sanitized lines.  A ring avoids both an
+    /// unbounded output Data and repeated Array.removeFirst shifts when a
+    /// peer sends millions of short diagnostic lines.
+    private struct BoundedLineBuffer {
+        private static let maximumBytes = OpenConnectLogSanitizer.maximumDiagnosticTailBytes
+        private static let initialSlotCapacity = 64
+
+        private var slots = Array<Data?>(
+            repeating: nil,
+            count: BoundedLineBuffer.initialSlotCapacity
+        )
+        private var head = 0
+        private var count = 0
+        private var byteCount = 0
+
+        mutating func append(_ line: Data) {
+            guard !line.isEmpty else { return }
+
+            // Sanitized lines are normally <= maximumLineBytes, but keep the
+            // invariant explicit if a future sanitizer emits a larger line.
+            let boundedLine: Data
+            if line.count > Self.maximumBytes {
+                boundedLine = Data(line.suffix(Self.maximumBytes))
+                slots = Array<Data?>(repeating: nil, count: Self.initialSlotCapacity)
+                head = 0
+                count = 0
+                byteCount = 0
+            } else {
+                boundedLine = line
+            }
+
+            while count > 0, byteCount + boundedLine.count > Self.maximumBytes {
+                if let evicted = slots[head] {
+                    byteCount -= evicted.count
+                }
+                slots[head] = nil
+                head = (head + 1) % slots.count
+                count -= 1
+            }
+
+            growSlotsIfNeeded()
+            let index = (head + count) % slots.count
+            slots[index] = boundedLine
+            count += 1
+            byteCount += boundedLine.count
+        }
+
+        private mutating func growSlotsIfNeeded() {
+            guard count == slots.count, slots.count < Self.maximumBytes else { return }
+            let newCapacity = min(slots.count * 2, Self.maximumBytes)
+            var expanded = Array<Data?>(repeating: nil, count: newCapacity)
+            for offset in 0..<count {
+                expanded[offset] = slots[(head + offset) % slots.count]
+            }
+            slots = expanded
+            head = 0
+        }
+
+        var data: Data {
+            var output = Data(capacity: byteCount)
+            for offset in 0..<count {
+                if let line = slots[(head + offset) % slots.count] {
+                    output.append(line)
+                }
+            }
             return output
         }
-        if overflowed {
-            output.append(truncationMarker)
-        } else {
-            output.append(sanitizeLine(line, secrets: secrets))
-        }
-        return output
     }
 
     private static func sanitizeLine(_ lineWithNewline: Data, secrets: [Data]) -> Data {

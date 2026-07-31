@@ -122,4 +122,23 @@ final class OpenConnectLogSanitizerTests: XCTestCase {
         XCTAssertFalse(tail.contains("line-0-"))
         XCTAssertTrue(tail.contains("line-19-"))
     }
+
+    func testStaticRedactionBoundsTotalMultilineOutputAndRetainsNewestLines() {
+        let input = (0..<70_000)
+            .map { "line-\($0)-secret\n" }
+            .joined()
+
+        let output = OpenConnectLogSanitizer.redactData(
+            Data(input.utf8),
+            secrets: [Data("secret".utf8)]
+        )
+
+        XCTAssertLessThanOrEqual(
+            output.count,
+            OpenConnectLogSanitizer.maximumDiagnosticTailBytes
+        )
+        XCTAssertFalse(output.contains(Data("secret".utf8)))
+        XCTAssertFalse(output.contains(Data("line-0-".utf8)))
+        XCTAssertTrue(output.contains(Data("line-69999-".utf8)))
+    }
 }
