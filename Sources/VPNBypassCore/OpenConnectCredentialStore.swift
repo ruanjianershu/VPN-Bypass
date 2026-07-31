@@ -136,8 +136,14 @@ final class OpenConnectCredentialStore: OpenConnectCredentialStoring {
 
         var addAttributes = query
         addAttributes[kSecValueData as String] = credential
-        addAttributes[kSecAttrAccessible as String] =
-            kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        switch securityMode {
+        case .productionDataProtection:
+            addAttributes[kSecAttrAccessible as String] =
+                kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        case .localClassicKeychain:
+            // Classic login-Keychain items use that Keychain's default accessibility.
+            break
+        }
 
         let addStatus = backend.add(attributes: addAttributes)
         switch addStatus {

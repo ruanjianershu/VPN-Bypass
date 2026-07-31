@@ -135,6 +135,24 @@ final class OpenConnectCredentialStoreTests: XCTestCase {
         XCTAssertEqual(add[kSecAttrAccessGroup as String] as? String, accessGroup)
     }
 
+    func testLocalClassicFirstAddUsesLoginKeychainDefaultAccessibility() throws {
+        let backend = FakeOpenConnectKeychainBackend(
+            updateStatuses: [errSecItemNotFound],
+            addStatuses: [errSecSuccess]
+        )
+        let store = OpenConnectCredentialStore(
+            backend: backend,
+            securityMode: .localClassicKeychain
+        )
+
+        try store.save(Data("secret".utf8), for: profileID)
+
+        let add = try XCTUnwrap(backend.addAttributes.first)
+        XCTAssertNil(add[kSecAttrAccessible as String])
+        XCTAssertNil(add[kSecUseDataProtectionKeychain as String])
+        XCTAssertNil(add[kSecAttrAccessGroup as String])
+    }
+
     func testUnexpectedUpdateStatusDoesNotAdd() {
         let backend = FakeOpenConnectKeychainBackend(updateStatuses: [errSecAuthFailed])
         let store = makeProductionStore(backend: backend)
