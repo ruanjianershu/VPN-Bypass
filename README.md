@@ -38,6 +38,7 @@ VPN Bypass intelligently routes selected services directly to the internet while
 - 🌐 **Custom domains & built-in services** — add any domain, or toggle bundled service packs (Telegram, YouTube, WhatsApp, Spotify, Tailscale, and more)
 - 🧩 **Custom rules & routes** — map each domain, suffix, IP/CIDR, service, or process to a specific route; first match wins
 - 🌳 **Live suffix bypass** — a Direct suffix rule such as `*.example.com` covers the root and every queried subdomain by installing the direct host route before returning its DNS answer
+- 🛰️ **Managed OpenConnect** — optionally let VPN Bypass own one AnyConnect-compatible OpenConnect tunnel, auto-connect at login, disconnect Cisco conflicts, and repair Direct CIDR/suffix routing after reconnects
 - 🔀 **Multiple egresses** — send traffic out the local gateway, a specific VPN interface (multi-VPN), an **HTTP/SOCKS5 proxy**, or a **Tailscale peer** used as an exit
 - ⌨️ **`vpnb` CLI** — script the app over a user-only socket (status, routes, rules, mode)
 - 🔄 **Auto-apply** — routes are (re)applied automatically as the VPN connects, disconnects, or the network changes
@@ -84,6 +85,14 @@ A **rule** maps traffic to a route by `domain`, `suffix`, `ip`, `cidr`, `service
 For a suffix routed to **Direct**, VPN Bypass creates a marker-owned scoped macOS resolver and listens only on `127.0.0.1:53535` over UDP/TCP. It forwards DNS to a direct-routed upstream, installs `/32` routes for returned IPv4 addresses before handing the answer to the app, and removes only its own routes and resolver files on disconnect or quit. CNAME targets that leave the configured suffix are registered dynamically before the response is released, so macOS follow-up lookups remain scoped through the same direct path. `*.example.com`, `.example.com`, and `example.com` normalize to the same suffix and match both `example.com` and its subdomains.
 
 > Browser/application DNS-over-HTTPS bypasses macOS scoped resolvers. Disable secure DNS/DoH in any app whose suffix rules should be handled by VPN Bypass.
+
+### Managed OpenConnect VPN
+
+For AnyConnect-compatible services that allow OpenConnect, VPN Bypass can own the VPN tunnel directly instead of relying on Cisco Secure Client. Configure one non-secret profile in Settings → OpenConnect, save the password in Keychain, and enable auto-connect if desired. On explicit Connect, VPN Bypass disconnects an active Cisco session first, starts one managed OpenConnect process, waits for `utun` readiness, then applies Direct CIDR and suffix routes.
+
+Direct ranges such as `172.16.0.0/12` and `22.50.0.0/16` should be added as CIDR rules. Suffix rules match the root plus all subdomains, but suffix Direct routing is IPv4-only and depends on macOS scoped DNS, so browser/application DoH must be disabled for those destinations.
+
+See [Managed OpenConnect VPN](docs/OPENCONNECT-MANAGED-VPN.md) for setup, certificate pin handling, live acceptance, local Homebrew install testing, and cleanup behavior.
 
 ## Installation
 

@@ -14,6 +14,11 @@ cask "vpn-bypass" do
   depends_on macos: :ventura
 
   app "VPN Bypass.app"
+  binary "#{appdir}/VPN Bypass.app/Contents/MacOS/vpnb", target: "vpnb"
+
+  # Keep installation signature-preserving. Local acceptance builds use
+  # `make brew-install-local`; this production cask must not re-sign or mutate
+  # the app bundle after the DMG is created.
 
   zap trash: [
     "~/Library/Application Support/VPNBypass",

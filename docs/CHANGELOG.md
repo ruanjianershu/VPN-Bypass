@@ -5,6 +5,12 @@ All notable changes to VPN Bypass will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- **Managed OpenConnect acceptance workflow** — Added password-free live acceptance guidance, a static regression gate for the acceptance harness, and a local Homebrew install target that tests the exact ad-hoc signed DMG without mutating the production cask release metadata.
+- **Managed OpenConnect user documentation** — Documented one-profile setup, Keychain password handling, Cisco conflict behavior, login auto-connect, reconnect backoff, Direct CIDR examples, suffix semantics, IPv4-only suffix Direct behavior, DoH limitations, certificate pin replacement, helper/runtime remediation, and uninstall cleanup.
+
 ## [3.1.5] - 2026-07-18
 
 ### Fixed

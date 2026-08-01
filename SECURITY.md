@@ -31,6 +31,19 @@ Only the latest version receives security updates. Please always use the most re
 3. **Keep dependencies updated** — Dependabot is enabled on this repo
 4. **Follow the principle of least privilege** in all code
 
+## Managed OpenConnect Security Notes
+
+Managed OpenConnect support is built around a strict separation between profile data and credentials:
+
+- the app profile stores only non-secret connection metadata;
+- the VPN password is saved in the user's macOS Keychain;
+- the password is never supplied through command-line arguments or exported configuration;
+- helper diagnostics and acceptance reports must redact credentials, cookies, tokens, and certificate pins.
+
+The privileged helper installs only the bundled OpenConnect runtime whose manifest hash matches the helper-compiled digest. Runtime replacement fails closed while a live managed session, stopping session, or recoverable journal is present. The helper also validates runtime ownership, permissions, architecture slices, and dynamic-library dependencies before use.
+
+Acceptance reports under `~/Library/Logs/VPNBypass/Acceptance/` are local diagnostic artifacts. Do not commit them or attach them publicly without manual review; even redacted reports can reveal environment-specific hostnames, interface names, or internal routing shape.
+
 ## Contact
 
 For security questions that aren't vulnerabilities, open a regular issue or reach out via the repository's Discussions tab.
