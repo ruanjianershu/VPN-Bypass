@@ -7,6 +7,7 @@ import SwiftUI
 
 struct MenuBarLabel: View {
     @EnvironmentObject var routeManager: RouteManager
+    @EnvironmentObject var openConnectController: OpenConnectController
     @ObservedObject private var helperManager = HelperManager.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isAnimating = false
@@ -24,6 +25,10 @@ struct MenuBarLabel: View {
     private var currentIcon: NSImage? {
         if helperManager.helperState.isFailed {
             return Self.iconError
+        } else if isManagedOpenConnectWarning {
+            return Self.iconError
+        } else if isManagedOpenConnectActive {
+            return Self.iconActive
         } else if routeManager.isVPNConnected && !routeManager.activeRoutes.isEmpty {
             return Self.iconActive
         }
@@ -33,6 +38,10 @@ struct MenuBarLabel: View {
     private var iconAccessibilityLabel: String {
         if helperManager.helperState.isFailed {
             return "VPN Bypass: helper error"
+        } else if isManagedOpenConnectWarning {
+            return "VPN Bypass: OpenConnect routing needs attention"
+        } else if isManagedOpenConnectActive {
+            return "VPN Bypass: managed OpenConnect active"
         } else if routeManager.isVPNConnected && !routeManager.activeRoutes.isEmpty {
             return "VPN Bypass: \(routeManager.uniqueRouteCount) active routes"
         } else if routeManager.isVPNConnected {
@@ -73,13 +82,40 @@ struct MenuBarLabel: View {
                 }
             }
 
-            if routeManager.isVPNConnected && !routeManager.activeRoutes.isEmpty && !routeManager.isLoading && !routeManager.isApplyingRoutes {
+            if isManagedOpenConnectActive && !routeManager.isLoading && !routeManager.isApplyingRoutes {
+                Text("OC")
+                    .font(.system(size: 10, weight: .bold, design: .rounded))
+            } else if routeManager.isVPNConnected && !routeManager.activeRoutes.isEmpty && !routeManager.isLoading && !routeManager.isApplyingRoutes {
                 Text("\(routeManager.uniqueRouteCount)")
                     .font(.system(size: 10, weight: .bold, design: .rounded))
             }
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(iconAccessibilityLabel)
+    }
+
+    private var isManagedOpenConnectActive: Bool {
+        switch openConnectController.state {
+        case .connected, .connectedDegraded:
+            return true
+        default:
+            return false
+        }
+    }
+
+    private var isManagedOpenConnectWarning: Bool {
+        switch openConnectController.state {
+        case .connectedDegraded,
+             .authenticationFailed,
+             .configurationFailed,
+             .conflictFailed,
+             .runtimeFailed,
+             .needsCredential,
+             .needsConfiguration:
+            return true
+        default:
+            return false
+        }
     }
 }
 
@@ -107,6 +143,7 @@ struct MenuContent: View {
     @EnvironmentObject var routeManager: RouteManager
     @EnvironmentObject var notificationManager: NotificationManager
     @EnvironmentObject var launchAtLoginManager: LaunchAtLoginManager
+    @EnvironmentObject var openConnectController: OpenConnectController
     @State private var newDomain = ""
     @State private var isAddingDomain = false
     @State private var isVerifying = false
@@ -129,6 +166,10 @@ struct MenuContent: View {
             
             // Header with VPN status
             headerSection
+
+            // Managed OpenConnect status/actions
+            ManagedOpenConnectMenuCard()
+                .padding(.bottom, 8)
 
             // Routing mode toggle
             routingModeToggle

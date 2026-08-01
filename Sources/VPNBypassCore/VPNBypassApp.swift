@@ -10,6 +10,7 @@ public struct VPNBypassApp: App {
     @StateObject private var routeManager = RouteManager.shared
     @StateObject private var notificationManager = NotificationManager.shared
     @StateObject private var launchAtLoginManager = LaunchAtLoginManager.shared
+    @StateObject private var openConnectController = OpenConnectController.shared
 
     public init() {}
 
@@ -19,9 +20,11 @@ public struct VPNBypassApp: App {
                 .environmentObject(routeManager)
                 .environmentObject(notificationManager)
                 .environmentObject(launchAtLoginManager)
+                .environmentObject(openConnectController)
         } label: {
             MenuBarLabel()
                 .environmentObject(routeManager)
+                .environmentObject(openConnectController)
         }
         .menuBarExtraStyle(.window)
         
@@ -30,6 +33,7 @@ public struct VPNBypassApp: App {
                 .environmentObject(routeManager)
                 .environmentObject(notificationManager)
                 .environmentObject(launchAtLoginManager)
+                .environmentObject(openConnectController)
         }
     }
 }

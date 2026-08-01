@@ -8,12 +8,13 @@ struct SettingsView: View {
     @EnvironmentObject var routeManager: RouteManager
     @EnvironmentObject var notificationManager: NotificationManager
     @EnvironmentObject var launchAtLoginManager: LaunchAtLoginManager
+    @EnvironmentObject var openConnectController: OpenConnectController
     @State private var selectedTab: SettingsTab = .domains
 
     // MARK: - Tab model
 
     enum SettingsTab: Hashable {
-        case domains, services, rules, routes, general, logs, info
+        case domains, services, rules, routes, openConnect, general, logs, info
 
         var title: LocalizedStringKey {
             switch self {
@@ -21,6 +22,7 @@ struct SettingsView: View {
             case .services: return "Services"
             case .rules:    return "Rules"
             case .routes:   return "Routes"
+            case .openConnect: return "OpenConnect"
             case .general:  return "General"
             case .logs:     return "Logs"
             case .info:     return "Info"
@@ -33,6 +35,7 @@ struct SettingsView: View {
             case .services: return "square.grid.2x2.fill"
             case .rules:    return "list.bullet.indent"
             case .routes:   return "arrow.triangle.branch"
+            case .openConnect: return "lock.shield.fill"
             case .general:  return "gearshape.fill"
             case .logs:     return "list.bullet.rectangle"
             case .info:     return "info.circle.fill"
@@ -45,9 +48,9 @@ struct SettingsView: View {
     /// Custom Routes swaps Domains/Services for Rules + Routes.
     private var visibleTabs: [SettingsTab] {
         switch routeManager.config.routingMode {
-        case .bypass:  return [.domains, .services, .general, .logs, .info]
-        case .vpnOnly: return [.domains, .general, .logs, .info]
-        case .custom:  return [.rules, .routes, .general, .logs, .info]
+        case .bypass:  return [.domains, .services, .openConnect, .general, .logs, .info]
+        case .vpnOnly: return [.domains, .openConnect, .general, .logs, .info]
+        case .custom:  return [.rules, .routes, .openConnect, .general, .logs, .info]
         }
     }
 
@@ -128,6 +131,7 @@ struct SettingsView: View {
                 case .services: ServicesTab()
                 case .rules:    RulesTab()
                 case .routes:   RoutesTab()
+                case .openConnect: OpenConnectSettingsTab()
                 case .general:  GeneralTab()
                 case .logs:     LogsTab()
                 case .info:     InfoTab()
@@ -2707,6 +2711,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
             .environmentObject(RouteManager.shared)
             .environmentObject(NotificationManager.shared)
             .environmentObject(LaunchAtLoginManager.shared)
+            .environmentObject(OpenConnectController.shared)
         let hostingView = NSHostingView(rootView: settingsView)
 
         let window = NSWindow(

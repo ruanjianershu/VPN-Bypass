@@ -77,6 +77,8 @@ final class DefaultOpenConnectRetryScheduler: OpenConnectRetryScheduling {
 
 @MainActor
 final class OpenConnectController: ObservableObject {
+    static let shared = OpenConnectController()
+
     @Published private(set) var state: OpenConnectConnectionState = .disconnected(
         manualSuppression: false
     )

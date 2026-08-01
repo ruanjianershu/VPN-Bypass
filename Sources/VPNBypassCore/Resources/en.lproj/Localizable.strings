@@ -224,3 +224,25 @@
 "The app needs to restart to apply the language change." = "The app needs to restart to apply the language change.";
 "Restart Now" = "Restart Now";
 "Later" = "Later";
+
+/* ===== Managed OpenConnect ===== */
+"OpenConnect" = "OpenConnect";
+"OpenConnect Connected" = "OpenConnect Connected";
+"OpenConnect Disabled" = "OpenConnect Disabled";
+"OpenConnect Needs Setup" = "OpenConnect Needs Setup";
+"OpenConnect Needs Password" = "OpenConnect Needs Password";
+"OpenConnect Disconnected" = "OpenConnect Disconnected";
+"OpenConnect Waiting" = "OpenConnect Waiting";
+"OpenConnect Preparing" = "OpenConnect Preparing";
+"OpenConnect Connecting" = "OpenConnect Connecting";
+"OpenConnect Reconnecting" = "OpenConnect Reconnecting";
+"OpenConnect Stopping" = "OpenConnect Stopping";
+"OpenConnect Action Required" = "OpenConnect Action Required";
+"Managed OpenConnect" = "Managed OpenConnect";
+"Enable Managed OpenConnect" = "Enable Managed OpenConnect";
+"Auto-connect at Login" = "Auto-connect at Login";
+"Auto-reconnect" = "Auto-reconnect";
+"Save Password" = "Save Password";
+"Replace Password" = "Replace Password";
+"Remove Password" = "Remove Password";
+"Server Certificate Pin (optional)" = "Server Certificate Pin (optional)";
