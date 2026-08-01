@@ -370,3 +370,40 @@ final class OpenConnectController: ObservableObject {
         lastSanitizedMessage = failure.rawValue
     }
 }
+
+extension OpenConnectController: OpenConnectLifecycleControlling {
+    func networkChanged(available: Bool) async {
+        guard available else {
+            if sessionID != nil {
+                await handleUnexpectedTunnelLoss(.transientNetwork)
+            } else {
+                state = .waitingForNetwork
+            }
+            return
+        }
+
+        switch state {
+        case .waitingForNetwork,
+             .reconnecting:
+            await connect(networkAvailable: true)
+        default:
+            break
+        }
+    }
+
+    func periodicRefresh() async {
+        // Keep this hook explicit so managed mode never falls through to the
+        // legacy route auto-apply path during the app's 30-second refresh.
+    }
+
+    func watchdog() async {
+        // Managed tunnel loss is handled by the helper status/lease flow. The
+        // watchdog intentionally stays on the managed branch without invoking
+        // legacy route detection.
+    }
+
+    func prerequisiteFailed(_ message: String) {
+        lastSanitizedMessage = message
+        state = .runtimeFailed(.prerequisite)
+    }
+}

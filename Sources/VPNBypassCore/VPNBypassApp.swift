@@ -50,6 +50,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     private var lastInterfaceNames: Set<String> = []
     private var networkDebounceWorkItem: DispatchWorkItem?
     private var appStartTime = Date()
+    private var lifecycle: OpenConnectAppLifecycle?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // Single-instance guard FIRST. Two processes mutating the route table at
@@ -82,46 +83,28 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             RouteManager.shared.log(.warning, "Control socket unavailable: \(error)")
         }
 
-        // Load config and apply routes on startup
+        // Load config and delegate startup to the single lifecycle coordinator.
         Task { @MainActor in
             RouteManager.shared.loadConfig()
+            let lifecycle = OpenConnectAppLifecycle()
+            self.lifecycle = lifecycle
 
-            // Ensure helper is installed, running, and at the correct version
-            // BEFORE any route application. This prevents the "Setting Up" hang
-            // when the helper is outdated after a Homebrew upgrade.
-            let helperReady = await HelperManager.shared.ensureHelperReady()
-            if !helperReady {
-                RouteManager.shared.log(.error, "Helper not ready: \(HelperManager.shared.helperState.statusText). Route application skipped.")
-                // Detect VPN state for display, but skip route mutations that
-                // require the helper. This clears the "Setting Up..." spinner
-                // instead of hanging on it forever when the helper is absent.
-                await RouteManager.shared.detectVPNStateOnly()
-                // Proxy-route listeners are userspace and don't need the helper —
-                // start them regardless so multi-route works even if the helper is down.
-                await RouteManager.shared.reconcileProxyListeners()
-                return
+            // Small delay to let network interfaces settle.
+            try? await Task.sleep(nanoseconds: 500_000_000)
+
+            await lifecycle.launch(
+                managedEnabled: self.managedOpenConnectEnabled,
+                networkAvailable: true
+            )
+
+            // Start monitors after lifecycle exists so every event has one
+            // branch point: managed OpenConnect or legacy routing, never both.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) {
+                self.startNetworkMonitoring()
             }
-
-            // Small delay to let network interfaces settle
-            try? await Task.sleep(nanoseconds: 500_000_000) // 0.5 seconds
-
-            // Detect VPN and apply routes on startup
-            await RouteManager.shared.detectAndApplyRoutesAsync()
-
-            // Start the auto DNS refresh timer
-            RouteManager.shared.startDNSRefreshTimer()
+            self.startPeriodicRefresh()
+            self.startWatchdog()
         }
-        
-        // Start network monitoring for changes (after a delay to avoid duplicate startup)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) {
-            self.startNetworkMonitoring()
-        }
-        
-        // Also check periodically (every 30 seconds) as backup
-        startPeriodicRefresh()
-        
-        // Start watchdog timer (every 12 hours) to ensure long-term stability
-        startWatchdog()
     }
     
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
@@ -143,7 +126,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             NSApp.reply(toApplicationShouldTerminate: true)
         }
         Task { @MainActor in
-            await RouteManager.shared.cleanupOnQuit()
+            await (lifecycle ?? OpenConnectAppLifecycle()).shutdown(
+                managedEnabled: managedOpenConnectEnabled
+            )
             guard !didReply else { return }
             didReply = true
             NSApp.reply(toApplicationShouldTerminate: true)
@@ -194,7 +179,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 let interfaceStr = interfaceNames.sorted().joined(separator: ", ")
                 RouteManager.shared.log(.info, "Network change detected: \(statusStr) via \(interfaceStr)")
                 
-                RouteManager.shared.refreshStatus()
+                await (self.lifecycle ?? OpenConnectAppLifecycle()).networkChanged(
+                    path.status,
+                    managedEnabled: self.managedOpenConnectEnabled
+                )
             }
         }
     }
@@ -202,7 +190,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     private func startPeriodicRefresh() {
         refreshTimer = Timer.scheduledTimer(withTimeInterval: 30.0, repeats: true) { _ in
             Task { @MainActor in
-                RouteManager.shared.refreshStatus()
+                await (self.lifecycle ?? OpenConnectAppLifecycle()).periodicRefresh(
+                    managedEnabled: self.managedOpenConnectEnabled
+                )
             }
         }
     }
@@ -232,8 +222,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             // Restart network monitor to prevent stale state
             restartNetworkMonitor()
             
-            // Force a fresh VPN detection
-            await RouteManager.shared.checkVPNStatus()
+            await (lifecycle ?? OpenConnectAppLifecycle()).watchdog(
+                managedEnabled: managedOpenConnectEnabled
+            )
             
             // Log current state
             let vpnStatus = RouteManager.shared.isVPNConnected ? "connected via \(RouteManager.shared.vpnInterface ?? "?")" : "not connected"
@@ -258,5 +249,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
             self?.startNetworkMonitoring()
         }
+    }
+
+    @MainActor
+    private var managedOpenConnectEnabled: Bool {
+        RouteManager.shared.config.openConnectProfile?.enabled == true
     }
 }
