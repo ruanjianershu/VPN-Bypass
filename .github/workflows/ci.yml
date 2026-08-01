@@ -12,6 +12,7 @@ on:
       - 'OpenConnectRuntime/**'
       - 'scripts/**'
       - 'Tests/Runtime/**'
+      - 'Tests/Helper/**'
       - 'Tests/Signing/**'
   # No paths filter on PRs: `test` is a required status check in the "Protect
   # main" ruleset, so it MUST report on every PR — a path-filtered run that is
@@ -101,6 +102,7 @@ jobs:
         run: |
           zsh Tests/Runtime/build-openconnect-runtime.test.sh
           zsh Tests/Runtime/verify-openconnect-runtime.test.sh
+          zsh Tests/Runtime/helper-openconnect-security.test.sh
           zsh Tests/Signing/keychain-upgrade.command
 
   test:
@@ -131,6 +133,8 @@ jobs:
           key: spm-${{ runner.os }}-${{ hashFiles('Package.swift', 'Package.resolved') }}
           restore-keys: spm-${{ runner.os }}-
       - run: swift test --enable-code-coverage
+      - name: Run OpenConnect helper harness
+        run: zsh Tests/Helper/run-openconnect-helper-harness.sh
       - name: Build privileged helper
         # The helper isn't part of the SPM package (it's compiled by the Makefile with
         # a bridging header for the XPC audit token), so `swift test` doesn't cover it.

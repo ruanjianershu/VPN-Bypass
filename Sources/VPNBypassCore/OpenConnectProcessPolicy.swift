@@ -286,3 +286,75 @@ enum ManagedProcessStopPolicy {
         ]
     }
 }
+
+enum ManagedSessionResource: Codable, Hashable, Sendable {
+    case route(String)
+    case resolver(String)
+
+    fileprivate var sortKey: String {
+        switch self {
+        case .route(let destination):
+            return "route:\(destination)"
+        case .resolver(let name):
+            return "resolver:\(name)"
+        }
+    }
+
+    fileprivate var isRoute: Bool {
+        if case .route = self { return true }
+        return false
+    }
+
+    fileprivate var isResolver: Bool {
+        if case .resolver = self { return true }
+        return false
+    }
+}
+
+struct ManagedSessionJournalModel: Codable, Equatable, Sendable {
+    let ownedResources: Set<ManagedSessionResource>
+    let borrowedResources: Set<ManagedSessionResource>
+
+    init(
+        ownedResources: Set<ManagedSessionResource>,
+        borrowedResources: Set<ManagedSessionResource>
+    ) {
+        self.ownedResources = ownedResources
+        self.borrowedResources = borrowedResources
+    }
+}
+
+struct ManagedSessionObservedSystemState: Equatable, Sendable {
+    let resources: Set<ManagedSessionResource>
+
+    init(resources: Set<ManagedSessionResource>) {
+        self.resources = resources
+    }
+
+    static let empty = ManagedSessionObservedSystemState(resources: [])
+}
+
+struct ManagedSessionCleanupPlan: Equatable, Sendable {
+    let routesToDelete: [ManagedSessionResource]
+    let resolversToDelete: [ManagedSessionResource]
+}
+
+enum ManagedSessionCleanupPlanner {
+    static func makePlan(
+        journal: ManagedSessionJournalModel,
+        observedSystemState: ManagedSessionObservedSystemState
+    ) -> ManagedSessionCleanupPlan {
+        let deletable = journal.ownedResources
+            .subtracting(journal.borrowedResources)
+            .intersection(observedSystemState.resources)
+
+        return ManagedSessionCleanupPlan(
+            routesToDelete: deletable
+                .filter(\.isRoute)
+                .sorted { $0.sortKey < $1.sortKey },
+            resolversToDelete: deletable
+                .filter(\.isResolver)
+                .sorted { $0.sortKey < $1.sortKey }
+        )
+    }
+}
