@@ -33,13 +33,13 @@ allowed_directory() {
 check_root() {
   local root="$1"
   /usr/bin/find "$root" -type l -print -quit | /usr/bin/grep -q . && { print -u2 "native runtime contains symlink"; exit 1; } || true
-  while IFS= read -r path; do
-    local rel="${path#$root/}"
+  while IFS= read -r runtime_path; do
+    local rel="${runtime_path#$root/}"
     [[ "$rel" == "$root" ]] && continue
     allowed_path "$rel" || { print -u2 "unexpected runtime path: $rel"; exit 1; }
   done < <(/usr/bin/find "$root" -type f -print)
-  while IFS= read -r path; do
-    local rel="${path#$root/}"
+  while IFS= read -r runtime_path; do
+    local rel="${runtime_path#$root/}"
     allowed_directory "$rel" || { print -u2 "unexpected runtime directory: $rel"; exit 1; }
   done < <(/usr/bin/find "$root" -type d -mindepth 1 -print)
   [[ -f "$root/bin/openconnect" && -f "$root/libexec/vpnc-script" && -f "$root/etc/ca-bundle.pem" ]] || {
@@ -48,16 +48,24 @@ check_root() {
 }
 check_root "$arm64"; check_root "$x86_64"
 
+delete_all_rpaths() {
+  local macho="$1" rpath
+  while IFS= read -r rpath; do
+    [[ -n "$rpath" ]] || continue
+    /usr/bin/install_name_tool -delete_rpath "$rpath" "$macho" 2>/dev/null || true
+  done < <(/usr/bin/otool -l "$macho" | /usr/bin/awk '/LC_RPATH/{seen=1;next} seen && /path/{print $2;seen=0}' | /usr/bin/sort -u)
+}
+
 tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/bin" "$tmp/lib" "$tmp/libexec" "$tmp/etc" "$tmp/licenses" "$tmp/notices"
 
 paths=()
-while IFS= read -r path; do
-  [[ "${path#$arm64/}" == manifest.json ]] && continue
-  paths+=("${path#$arm64/}")
+while IFS= read -r runtime_path; do
+  [[ "${runtime_path#$arm64/}" == manifest.json ]] && continue
+  paths+=("${runtime_path#$arm64/}")
 done < <(/usr/bin/find "$arm64" -type f -print)
-while IFS= read -r path; do
-  rel="${path#$x86_64/}"
+while IFS= read -r runtime_path; do
+  rel="${runtime_path#$x86_64/}"
   [[ "$rel" == manifest.json ]] && continue
   if (( ${paths[(I)$rel]} == 0 )); then paths+=("$rel"); fi
 done < <(/usr/bin/find "$x86_64" -type f -print)
@@ -78,6 +86,7 @@ done
 [[ -n "$adapter" ]] || { print -u2 "--adapter must point to the universal trusted adapter"; exit 1; }
 [[ -f "$adapter" && "$(/usr/bin/file "$adapter")" == *Mach-O* ]] || { print -u2 "adapter is not a Mach-O"; exit 1; }
 cp "$adapter" "$tmp/libexec/vpn-bypass-vpnc-adapter"
+delete_all_rpaths "$tmp/libexec/vpn-bypass-vpnc-adapter"
 chmod 555 "$tmp/libexec/vpn-bypass-vpnc-adapter"
 /usr/bin/codesign --force --sign - "$tmp/libexec/vpn-bypass-vpnc-adapter"
 
@@ -96,7 +105,12 @@ for dirpath, _, names in os.walk(root):
       deps=[]
       try:
         out=subprocess.check_output(['/usr/bin/otool','-L',path],text=True,stderr=subprocess.DEVNULL)
-        deps=[line.strip().split(' (compatibility')[0] for line in out.splitlines()[1:] if line.strip()]
+        for line in out.splitlines():
+          if not line[:1].isspace():
+            continue
+          dep=line.strip().split(' (compatibility',1)[0]
+          if dep:
+            deps.append(dep)
       except Exception: pass
     elif rel=='libexec/vpn-bypass-vpnc-adapter': kind='executable'; arch=['arm64','x86_64']; install=None; deps=[]
     elif rel=='libexec/vpnc-script': kind='script'; arch=None; install=None; deps=None

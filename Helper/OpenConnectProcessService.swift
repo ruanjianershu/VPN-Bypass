@@ -279,7 +279,7 @@ actor OpenConnectProcessService: OpenConnectProcessServing {
         generation: UInt64
     ) -> Task<Void, Never> {
         let timeout = authenticationWindowDuration
-        Task.detached { [weak self] in
+        return Task.detached { [weak self] in
             let nanoseconds = UInt64(timeout * 1_000_000_000)
             try? await Task.sleep(nanoseconds: nanoseconds)
             guard !Task.isCancelled else { return }

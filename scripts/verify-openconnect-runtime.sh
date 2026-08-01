@@ -24,12 +24,12 @@ allowed() {
     *) return 1;;
   esac
 }
-while IFS= read -r path; do
-  rel="${path#$root/}"
+while IFS= read -r runtime_path; do
+  rel="${runtime_path#$root/}"
   allowed "$rel" || { print -u2 "extra runtime file: $rel"; exit 1; }
 done < <(/usr/bin/find "$root" -type f -print)
-while IFS= read -r path; do
-  rel="${path#$root/}"
+while IFS= read -r runtime_path; do
+  rel="${runtime_path#$root/}"
   case "$rel" in
     bin|lib|libexec|etc|licenses|notices|licenses/*|notices/*) ;;
     *) print -u2 "extra runtime directory: $rel"; exit 1;;
@@ -94,9 +94,9 @@ if not fixture:
 PY
 
 if [[ "$fixture" != 1 ]]; then
-  while IFS= read -r path; do
-    [[ "$(/usr/bin/file "$path")" == *Mach-O* ]] || continue
-    rel="${path#$root/}"
+  while IFS= read -r runtime_path; do
+    [[ "$(/usr/bin/file "$runtime_path")" == *Mach-O* ]] || continue
+    rel="${runtime_path#$root/}"
     case "$rel" in
       bin/openconnect|libexec/vpn-bypass-vpnc-adapter|lib/*.dylib) ;;
       *) print -u2 "unexpected Mach-O runtime file: $rel"; exit 1 ;;
@@ -115,13 +115,13 @@ if [[ "$fixture" != 1 ]]; then
         /opt/homebrew/*|/usr/local/*|/*) print -u2 "non-system absolute dependency: $dependency"; exit 1;;
         *) print -u2 "unrecognized dependency: $dependency"; exit 1;;
       esac
-    done < <(/usr/bin/otool -L "$path" | /usr/bin/tail -n +2 | /usr/bin/awk '{print $1}')
-    if [[ "$path" == "$root/lib/"*.dylib ]]; then
-      dylib_id="$(/usr/bin/otool -D "$path" | /usr/bin/tail -n +2)"
-      [[ "$dylib_id" == "@rpath/${path:t}" ]] || { print -u2 "unexpected dylib ID: $path"; exit 1; }
+    done < <(/usr/bin/otool -L "$runtime_path" | /usr/bin/awk '/^[[:space:]]/ {print $1}')
+    if [[ "$runtime_path" == "$root/lib/"*.dylib ]]; then
+      dylib_id="$(/usr/bin/otool -D "$runtime_path" | /usr/bin/awk '/^@/ {print}' | /usr/bin/sort -u)"
+      [[ "$dylib_id" == "@rpath/${runtime_path:t}" ]] || { print -u2 "unexpected dylib ID: $runtime_path"; exit 1; }
     fi
-    minos="$(/usr/bin/vtool -show-build "$path" | /usr/bin/awk '/minos/{print $2; exit}')"
-    "$PYTHON_BIN" - "$minos" <<'PY' || { print -u2 "deployment target above 13: $path"; exit 1; }
+    minos="$(/usr/bin/vtool -show-build "$runtime_path" | /usr/bin/awk '/minos/{print $2; exit}')"
+    "$PYTHON_BIN" - "$minos" <<'PY' || { print -u2 "deployment target above 13: $runtime_path"; exit 1; }
 import sys
 value=sys.argv[1]
 try:
@@ -133,9 +133,9 @@ PY
     slices=(arm64 x86_64)
     [[ -n "$expected_arch" ]] && slices=("$expected_arch")
     for slice in "${slices[@]}"; do
-      slice_minos="$(/usr/bin/vtool -show-build -arch "$slice" "$path" 2>/dev/null | /usr/bin/awk '/minos/{print $2; exit}')"
-      [[ -n "$slice_minos" ]] || { print -u2 "missing $slice build version: $path"; exit 1; }
-      "$PYTHON_BIN" - "$slice_minos" <<'PY' || { print -u2 "slice deployment target above 13: $path"; exit 1; }
+      slice_minos="$(/usr/bin/vtool -show-build -arch "$slice" "$runtime_path" 2>/dev/null | /usr/bin/awk '/minos/{print $2; exit}')"
+      [[ -n "$slice_minos" ]] || { print -u2 "missing $slice build version: $runtime_path"; exit 1; }
+      "$PYTHON_BIN" - "$slice_minos" <<'PY' || { print -u2 "slice deployment target above 13: $runtime_path"; exit 1; }
 import sys
 try:
   major, minor = (int(x) for x in sys.argv[1].split('.', 1))
@@ -144,19 +144,19 @@ except Exception:
 raise SystemExit(0 if (major, minor) <= (13, 0) else 1)
 PY
     done
-    actual_arches="$(/usr/bin/lipo -archs "$path" 2>/dev/null || true)"
-    [[ -n "$actual_arches" ]] || { print -u2 "cannot read exact architectures: $path"; exit 1; }
-    "$PYTHON_BIN" - "$actual_arches" "$expected_arch" <<'PY' || { print -u2 "wrong or unexpected architecture set: $path"; exit 1; }
+    actual_arches="$(/usr/bin/lipo -archs "$runtime_path" 2>/dev/null || true)"
+    [[ -n "$actual_arches" ]] || { print -u2 "cannot read exact architectures: $runtime_path"; exit 1; }
+    "$PYTHON_BIN" - "$actual_arches" "$expected_arch" <<'PY' || { print -u2 "wrong or unexpected architecture set: $runtime_path"; exit 1; }
 import sys
 actual = tuple(sorted(sys.argv[1].split()))
 expected = tuple(sorted((sys.argv[2],) if sys.argv[2] else ("arm64", "x86_64")))
 raise SystemExit(0 if actual == expected else 1)
 PY
-    rpaths="$(/usr/bin/otool -l "$path" | /usr/bin/awk '/LC_RPATH/{seen=1;next} seen && /path/{print $2;seen=0}')"
-    if [[ "$path" == "$root/bin/openconnect" ]]; then
+    rpaths="$(/usr/bin/otool -l "$runtime_path" | /usr/bin/awk '/LC_RPATH/{seen=1;next} seen && /path/{print $2;seen=0}' | /usr/bin/sort -u)"
+    if [[ "$runtime_path" == "$root/bin/openconnect" ]]; then
       [[ "$rpaths" == '@executable_path/../lib' ]] || { print -u2 "unexpected executable rpath"; exit 1; }
     else
-      [[ -z "$rpaths" ]] || { print -u2 "unexpected rpath outside bin/openconnect: $path"; exit 1; }
+      [[ -z "$rpaths" ]] || { print -u2 "unexpected rpath outside bin/openconnect: $runtime_path"; exit 1; }
     fi
   done < <(/usr/bin/find "$root" -type f -print)
   "$PYTHON_BIN" - "$root" <<'PY'
@@ -175,11 +175,13 @@ for path,e in entries.items():
         continue
     full=os.path.join(root,path)
     try:
-        lines=subprocess.check_output(['/usr/bin/otool','-L',full],text=True,stderr=subprocess.STDOUT).splitlines()[1:]
+        lines=subprocess.check_output(['/usr/bin/otool','-L',full],text=True,stderr=subprocess.STDOUT).splitlines()
     except Exception as exc:
         raise SystemExit(f'cannot inspect {path}: {exc}')
     actual=[]
     for line in lines:
+        if not line[:1].isspace():
+            continue
         dep=line.strip().split(' (compatibility',1)[0]
         if not dep: continue
         actual.append(dep)

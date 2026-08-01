@@ -37,6 +37,26 @@ rg -q 'VPNPID' "$repo_root/Sources/VPNBypassVpncAdapter/AdapterMain.swift"
 rg -q 'otool -L' "$verify_script"
 rg -q 'vtool -show-build' "$verify_script"
 rg -q 'lipo -create' "$merge_script"
+rg -q --fixed-strings -- 'delete_all_rpaths "$tmp/libexec/vpn-bypass-vpnc-adapter"' "$merge_script" || {
+    print -u2 "merge script must strip adapter rpaths before signing"
+    exit 1
+}
+if rg -n 'read -r path\b' "$merge_script" "$verify_script"; then
+    print -u2 "runtime scripts must not assign to zsh's special path variable"
+    exit 1
+fi
+rg -q 'line\[:1\]\.isspace()' "$merge_script" || {
+    print -u2 "merge manifest parser must ignore non-dependency otool title lines"
+    exit 1
+}
+rg -q 'line\[:1\]\.isspace()' "$verify_script" || {
+    print -u2 "verifier manifest parser must ignore non-dependency otool title lines"
+    exit 1
+}
+rg -q 'awk.*\[\[:space:\]\]' "$verify_script" || {
+    print -u2 "verifier shell parser must ignore non-dependency otool title lines"
+    exit 1
+}
 
 python3 - "$lockfile" <<'PY'
 import json, re, sys
