@@ -47,9 +47,29 @@ final class HelperProtocolConstantsTests: XCTestCase {
     func testOpenConnectProcessSelectorsAreExposedThroughConfiguredXPCInterface() {
         let interface = HelperProtocolXPCInterface.makeInterface()
         XCTAssertNotNil(interface)
+        XCTAssertNotNil(#selector(HelperProtocol.installBundledOpenConnectRuntime(withReply:)))
+        XCTAssertNotNil(#selector(HelperProtocol.getOpenConnectRuntimeStatus(withReply:)))
         XCTAssertNotNil(#selector(HelperProtocol.startOpenConnect(requestData:passwordData:withReply:)))
         XCTAssertNotNil(#selector(HelperProtocol.renewOpenConnectLease(requestData:withReply:)))
         XCTAssertNotNil(#selector(HelperProtocol.getOpenConnectStatus(requestData:withReply:)))
         XCTAssertNotNil(#selector(HelperProtocol.stopOpenConnect(requestData:withReply:)))
+        XCTAssertTrue(interface.replyClasses(for: #selector(HelperProtocol.installBundledOpenConnectRuntime(withReply:)), at: 1).containsClass(NSString.self))
+        XCTAssertTrue(interface.replyClasses(for: #selector(HelperProtocol.getOpenConnectRuntimeStatus(withReply:)), at: 0).containsClass(NSData.self))
+        XCTAssertTrue(interface.replyClasses(for: #selector(HelperProtocol.getOpenConnectRuntimeStatus(withReply:)), at: 1).containsClass(NSString.self))
+    }
+}
+
+private extension NSXPCInterface {
+    func replyClasses(for selector: Selector, at index: Int) -> Set<AnyHashable> {
+        classes(for: selector, argumentIndex: index, ofReply: true)
+    }
+}
+
+private extension Set where Element == AnyHashable {
+    func containsClass(_ expected: AnyClass) -> Bool {
+        contains { item in
+            guard let actual = item.base as? AnyClass else { return false }
+            return ObjectIdentifier(actual) == ObjectIdentifier(expected)
+        }
     }
 }

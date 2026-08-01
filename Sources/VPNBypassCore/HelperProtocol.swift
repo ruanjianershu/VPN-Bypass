@@ -322,6 +322,11 @@ enum HelperProtocolXPCInterface {
         let dataClasses = classSet([NSData.self])
         let stringClasses = classSet([NSString.self])
 
+        interface.setClasses(stringClasses, for: #selector(HelperProtocol.installBundledOpenConnectRuntime(withReply:)), argumentIndex: 1, ofReply: true)
+
+        setDataReply(0, selector: #selector(HelperProtocol.getOpenConnectRuntimeStatus(withReply:)), on: interface)
+        interface.setClasses(stringClasses, for: #selector(HelperProtocol.getOpenConnectRuntimeStatus(withReply:)), argumentIndex: 1, ofReply: true)
+
         setDataArgument(0, selector: #selector(HelperProtocol.startOpenConnect(requestData:passwordData:withReply:)), on: interface)
         setDataArgument(1, selector: #selector(HelperProtocol.startOpenConnect(requestData:passwordData:withReply:)), on: interface)
         setDataReply(0, selector: #selector(HelperProtocol.startOpenConnect(requestData:passwordData:withReply:)), on: interface)
