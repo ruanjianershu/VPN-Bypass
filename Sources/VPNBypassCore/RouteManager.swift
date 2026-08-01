@@ -73,6 +73,8 @@ final class RouteManager: ObservableObject {
     private var suffixDNSCleanupComplete = false
     private var suffixDNSReconcileInProgress = false
     private var suffixDNSReconcilePending = false
+    private var lastRouteApplyFailedDestinations: Set<String> = []
+    private var lastRouteApplyError: String?
     
     
     private var dnsCacheURL: URL {
@@ -102,6 +104,11 @@ final class RouteManager: ObservableObject {
         let gateway: String
         let source: String // domain name or service name
         let timestamp: Date
+    }
+
+    struct RouteGetInfo: Equatable, Sendable {
+        let gateway: String?
+        let interface: String?
     }
     
     struct LogEntry: Identifiable {
@@ -445,7 +452,15 @@ final class RouteManager: ObservableObject {
         
         // Auto-apply routes when VPN connects (skip if already applying or recently applied)
         // Also skip if helper is not ready — no point attempting routes that will all fail
-        if isVPNConnected && !wasVPNConnected && config.autoApplyOnVPN && !isLoading && !isApplyingRoutes && HelperManager.shared.isHelperInstalled {
+        if Self.shouldAutoApplyRoutesOnVPNConnect(
+            isVPNConnected: isVPNConnected,
+            wasVPNConnected: wasVPNConnected,
+            autoApplyOnVPN: config.autoApplyOnVPN,
+            isLoading: isLoading,
+            isApplyingRoutes: isApplyingRoutes,
+            helperInstalled: HelperManager.shared.isHelperInstalled,
+            managedOpenConnectEnabled: config.openConnectProfile?.enabled == true
+        ) {
             // Skip if routes were applied very recently (within 5 seconds) - prevents double-triggering
             if let lastUpdate = lastUpdate, Date().timeIntervalSince(lastUpdate) < 5 {
                 log(.info, "Skipping duplicate route application (applied \(Int(Date().timeIntervalSince(lastUpdate)))s ago)")
@@ -991,6 +1006,27 @@ final class RouteManager: ObservableObject {
         !forceReassert && !desiredPairs.isEmpty && desiredPairs == activePairs
     }
 
+    /// Whether the legacy RouteManager VPN-connect hook may auto-apply routes.
+    /// When helper-managed OpenConnect is enabled, route activation is owned by
+    /// SplitRouteSessionController so the old hook must not race it.
+    nonisolated static func shouldAutoApplyRoutesOnVPNConnect(
+        isVPNConnected: Bool,
+        wasVPNConnected: Bool,
+        autoApplyOnVPN: Bool,
+        isLoading: Bool,
+        isApplyingRoutes: Bool,
+        helperInstalled: Bool,
+        managedOpenConnectEnabled: Bool
+    ) -> Bool {
+        isVPNConnected
+            && !wasVPNConnected
+            && autoApplyOnVPN
+            && !isLoading
+            && !isApplyingRoutes
+            && helperInstalled
+            && !managedOpenConnectEnabled
+    }
+
     /// The single dispatch predicate for the custom-mode rule engine: it runs ONLY at
     /// schemaVersion >= 2 AND routingMode == .custom. A schemaVersion-1 config (even one
     /// whose mode says .custom) is the FAIL-SAFE case — it must take the legacy
@@ -1038,14 +1074,21 @@ final class RouteManager: ObservableObject {
     /// Checks routeEpoch before committing to detect preemption by removeAllRoutes.
     private func applyAllRoutesInternal(sendNotification: Bool, forceReassert: Bool = false) async {
         let epoch = routeEpoch
+        lastRouteApplyFailedDestinations = []
+        lastRouteApplyError = nil
 
         guard let gateway = localGateway else {
-            log(.error, "No local gateway available")
+            let message = "No local gateway available"
+            lastRouteApplyError = message
+            log(.error, message)
             return
         }
 
         // Refuse VPN Only under GlobalProtect on every apply path (see method).
-        if refuseVPNOnlyUnderGlobalProtect() { return }
+        if refuseVPNOnlyUnderGlobalProtect() {
+            lastRouteApplyError = "VPN Only mode is disabled under GlobalProtect"
+            return
+        }
 
         // Custom mode: dispatch per rule via RouteCompiler, then return — the legacy
         // bypass/vpnOnly builder below is untouched (classic modes stay byte-identical).
@@ -1059,7 +1102,9 @@ final class RouteManager: ObservableObject {
         // VPN Only mode requires the VPN gateway for domain-specific routes
         if isInverse {
             guard let vpnGw = vpnGateway else {
-                log(.error, "VPN Only mode requires a VPN gateway (is VPN connected?)")
+                let message = "VPN Only mode requires a VPN gateway (is VPN connected?)"
+                lastRouteApplyError = message
+                log(.error, message)
                 return
             }
             log(.info, "VPN Only mode: bypass-all via \(gateway), VPN domains via \(vpnGw)")
@@ -1222,17 +1267,24 @@ final class RouteManager: ObservableObject {
             let result = await HelperManager.shared.addRoutesBatch(routes: helperRoutes)
             batchFailureCount = result.failureCount
             batchFailedDests = Set(result.failedDestinations)
+            lastRouteApplyFailedDestinations = batchFailedDests
 
             if result.failureCount > 0 {
                 log(.warning, "Batch route add: \(result.successCount) succeeded, \(result.failureCount) failed (\(result.failedDestinations.prefix(3).joined(separator: ", "))...)")
             }
         } else {
-            log(.error, "Cannot add routes: helper not ready (\(HelperManager.shared.helperState.statusText))")
+            let message = "Cannot add routes: helper not ready (\(HelperManager.shared.helperState.statusText))"
+            lastRouteApplyError = message
+            log(.error, message)
+            lastRouteApplyFailedDestinations = Set(routesToAdd.map { $0.destination })
             return
         }
 
         let committed = await commitAppliedRoutes(routesToAdd: routesToAdd, allSourceEntries: allSourceEntries, batchFailedDests: batchFailedDests, epoch: epoch, logLabel: "")
-        guard committed else { return }
+        guard committed else {
+            lastRouteApplyError = "Route apply was preempted before commit"
+            return
+        }
 
         let confirmedUniqueCount = uniqueRouteCount
         let totalFailures = failedCount + batchFailureCount
@@ -1278,9 +1330,13 @@ final class RouteManager: ObservableObject {
     @discardableResult
     private func applyCustomRoutesInternal(useCacheOnly: Bool, sendNotification: Bool, forceReassert: Bool = false) async -> Bool {
         let epoch = routeEpoch
+        lastRouteApplyFailedDestinations = []
+        lastRouteApplyError = nil
 
         guard let gateway = localGateway else {
-            log(.error, "Custom routing: no local gateway available")
+            let message = "Custom routing: no local gateway available"
+            lastRouteApplyError = message
+            log(.error, message)
             return false
         }
 
@@ -1352,17 +1408,24 @@ final class RouteManager: ObservableObject {
                 let result = await HelperManager.shared.addRoutesBatch(routes: helperRoutes)
                 batchFailureCount = result.failureCount
                 batchFailedDests = Set(result.failedDestinations)
+                lastRouteApplyFailedDestinations = batchFailedDests
                 if result.failureCount > 0 {
                     log(.warning, "Custom route batch: \(result.successCount) succeeded, \(result.failureCount) failed (\(result.failedDestinations.prefix(3).joined(separator: ", "))...)")
                 }
             } else {
-                log(.error, "Cannot add custom routes: helper not ready (\(HelperManager.shared.helperState.statusText))")
+                let message = "Cannot add custom routes: helper not ready (\(HelperManager.shared.helperState.statusText))"
+                lastRouteApplyError = message
+                log(.error, message)
+                lastRouteApplyFailedDestinations = Set(routesToAdd.map { $0.destination })
                 return false
             }
         }
 
         let committed = await commitAppliedRoutes(routesToAdd: routesToAdd, allSourceEntries: allSourceEntries, batchFailedDests: batchFailedDests, epoch: epoch, logLabel: "Custom ")
-        guard committed else { return false }
+        guard committed else {
+            lastRouteApplyError = "Custom route apply was preempted before commit"
+            return false
+        }
 
         let confirmedUniqueCount = uniqueRouteCount
         if batchFailureCount > 0 {
@@ -1540,6 +1603,173 @@ final class RouteManager: ObservableObject {
 
         log(.info, activeRoutes.isEmpty ? "All routes removed" : "Routes removed (\(activeRoutes.count) entries retained from failed kernel removals)")
     }
+
+    func applyConfiguredDirectState(
+        sessionID: String,
+        expectedVPNInterface: String,
+        serverIPs: [String]
+    ) async -> SplitRouteApplyReport {
+        let expectedInterface = expectedVPNInterface.trimmingCharacters(in: .whitespacesAndNewlines)
+        await refreshManagedRouteDetectionState()
+
+        if !expectedInterface.isEmpty,
+           let defaultInterface = await routeInterface(for: "default"),
+           defaultInterface != expectedInterface {
+            log(.warning, "Managed split-route session \(sessionID): default route is on \(defaultInterface), expected \(expectedInterface)")
+        }
+
+        if await vpnServerRouteWouldRecurse(serverIPs: serverIPs, expectedVPNInterface: expectedInterface) {
+            log(.error, "Managed split-route session \(sessionID): VPN server route points at the VPN tunnel; refusing to apply direct routes")
+            return SplitRouteApplyReport(serverRouteRecursive: true)
+        }
+
+        guard acquireRouteOperation() else {
+            log(.info, "Managed split-route session \(sessionID): apply skipped because another route operation is in progress")
+            let scopedDNS = currentScopedDNSReportForManagedSession()
+            return SplitRouteApplyReport(
+                installedDestinations: Set(activeRoutes.map { $0.destination }),
+                failedDestinations: [],
+                routeError: "Route apply skipped because another operation is in progress",
+                scopedDNSSuffixes: scopedDNS.suffixes,
+                scopedDNSError: scopedDNS.error,
+                serverRouteRecursive: false
+            )
+        }
+        defer { releaseRouteOperation() }
+
+        lastRouteApplyFailedDestinations = []
+        await applyAllRoutesInternal(sendNotification: false, forceReassert: true)
+
+        let scopedDNS = await reconcileScopedDNSForManagedSession()
+        return SplitRouteApplyReport(
+            installedDestinations: Set(activeRoutes.map { $0.destination }),
+            failedDestinations: lastRouteApplyFailedDestinations,
+            routeError: lastRouteApplyError,
+            scopedDNSSuffixes: scopedDNS.suffixes,
+            scopedDNSError: scopedDNS.error,
+            serverRouteRecursive: false
+        )
+    }
+
+    func removeConfiguredDirectState(sessionID: String) async {
+        log(.info, "Managed split-route session \(sessionID): removing direct routing state")
+        stopDNSRefreshTimer()
+        cancelAllRetries()
+        await stopSuffixDNS()
+        await removeAllRoutes()
+    }
+
+    private func refreshManagedRouteDetectionState() async {
+        await detectCurrentNetwork()
+
+        let (connected, interface, detectedType) = await detectVPNInterface()
+        isVPNConnected = connected
+        vpnInterface = connected ? interface : nil
+        vpnType = connected ? detectedType : nil
+
+        localGateway = await detectLocalGateway()
+        gatewayDetectedAt = localGateway != nil ? Date() : nil
+        vpnGateway = connected ? await detectVPNGateway() : nil
+    }
+
+    private func routeInterface(for destination: String) async -> String? {
+        await routeInfo(for: destination)?.interface
+    }
+
+    private func routeInfo(for destination: String) async -> RouteGetInfo? {
+        let target = destination.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !target.isEmpty,
+              let result = await runProcessAsync(
+                  "/sbin/route",
+                  arguments: ["-n", "get", target],
+                  timeout: 3.0
+              ) else {
+            return nil
+        }
+
+        return Self.parseRouteGetInfo(result.output)
+    }
+
+    nonisolated static func parseRouteGetInfo(_ output: String) -> RouteGetInfo {
+        var gateway: String?
+        var iface: String?
+
+        for line in output.components(separatedBy: "\n") {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("gateway:") {
+                let parsed = trimmed
+                    .replacingOccurrences(of: "gateway:", with: "")
+                    .trimmingCharacters(in: .whitespaces)
+                gateway = parsed.isEmpty ? nil : parsed
+            } else if trimmed.hasPrefix("interface:") {
+                let parsed = trimmed
+                    .replacingOccurrences(of: "interface:", with: "")
+                    .trimmingCharacters(in: .whitespaces)
+                iface = parsed.isEmpty ? nil : parsed
+            }
+        }
+        return RouteGetInfo(gateway: gateway, interface: iface)
+    }
+
+    private func vpnServerRouteWouldRecurse(
+        serverIPs: [String],
+        expectedVPNInterface: String
+    ) async -> Bool {
+        let physicalInterface = await detectPhysicalInterface()
+        let expectedGateway = localGateway?.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        for ip in serverIPs where isValidIP(ip) {
+            guard let route = await routeInfo(for: ip),
+                  let iface = route.interface else { continue }
+
+            if !expectedVPNInterface.isEmpty, iface == expectedVPNInterface {
+                return true
+            }
+            if isVPNInterface(iface) {
+                return true
+            }
+            if let physicalInterface, iface != physicalInterface {
+                log(.warning, "Managed split-route server \(ip) currently uses \(iface), expected physical interface \(physicalInterface)")
+                return true
+            }
+            if let expectedGateway,
+               !expectedGateway.isEmpty,
+               let gateway = route.gateway?.trimmingCharacters(in: .whitespacesAndNewlines),
+               isValidIP(gateway),
+               gateway != expectedGateway {
+                log(.warning, "Managed split-route server \(ip) currently uses gateway \(gateway), expected \(expectedGateway)")
+                return true
+            }
+        }
+        return false
+    }
+
+    private func reconcileScopedDNSForManagedSession() async -> (suffixes: Set<String>, error: String?) {
+        let desiredSuffixes = Set(DirectSuffixPlanner.suffixes(
+            rules: config.rules,
+            routes: config.routes
+        ))
+        await reconcileSuffixDNS()
+
+        guard !desiredSuffixes.isEmpty else { return ([], nil) }
+        guard suffixDNSActive else {
+            return ([], "scoped DNS inactive")
+        }
+        return (desiredSuffixes, nil)
+    }
+
+    private func currentScopedDNSReportForManagedSession() -> (suffixes: Set<String>, error: String?) {
+        let desiredSuffixes = Set(DirectSuffixPlanner.suffixes(
+            rules: config.rules,
+            routes: config.routes
+        ))
+
+        guard !desiredSuffixes.isEmpty else { return ([], nil) }
+        guard suffixDNSActive else {
+            return ([], "scoped DNS inactive")
+        }
+        return (desiredSuffixes, nil)
+    }
     
     // MARK: - Instant Startup (Cache-based)
     
@@ -1547,6 +1777,8 @@ final class RouteManager: ObservableObject {
     /// Returns false if apply was skipped (no gateway, gate held, preempted, etc.)
     private func applyRoutesFromCache() async -> Bool {
         let epoch = routeEpoch
+        lastRouteApplyFailedDestinations = []
+        lastRouteApplyError = nil
         guard acquireRouteOperation() else {
             log(.info, "Cache apply skipped: route operation in progress")
             return false
@@ -1554,7 +1786,9 @@ final class RouteManager: ObservableObject {
         defer { releaseRouteOperation() }
 
         guard let gateway = localGateway else {
-            log(.error, "Cannot apply cached routes: no local gateway")
+            let message = "Cannot apply cached routes: no local gateway"
+            lastRouteApplyError = message
+            log(.error, message)
             return false
         }
 
@@ -1563,7 +1797,10 @@ final class RouteManager: ObservableObject {
         // Refuse VPN Only under GlobalProtect on this startup fast-path too — it
         // installs the same 0.0.0.0/1 + 128.0.0.0/1 catch-all and would tear down
         // the GP tunnel on the common cached-launch path.
-        if refuseVPNOnlyUnderGlobalProtect() { return false }
+        if refuseVPNOnlyUnderGlobalProtect() {
+            lastRouteApplyError = "VPN Only mode is disabled under GlobalProtect"
+            return false
+        }
 
         // Custom mode: compile from cached IPs (no live DNS) for instant startup.
         if Self.usesCustomEngine(schemaVersion: config.schemaVersion, routingMode: config.routingMode) {
@@ -1573,7 +1810,9 @@ final class RouteManager: ObservableObject {
         // VPN Only mode needs VPN gateway for domain routes
         if isInverse {
             guard let _ = vpnGateway else {
-                log(.error, "Cannot apply cached routes in VPN Only mode: no VPN gateway")
+                let message = "Cannot apply cached routes in VPN Only mode: no VPN gateway"
+                lastRouteApplyError = message
+                log(.error, message)
                 return false
             }
         }
@@ -1641,17 +1880,24 @@ final class RouteManager: ObservableObject {
                 let result = await HelperManager.shared.addRoutesBatch(routes: helperRoutes)
                 batchFailureCount = result.failureCount
                 batchFailedDests = Set(result.failedDestinations)
+                lastRouteApplyFailedDestinations = batchFailedDests
                 if result.failureCount > 0 {
                     log(.warning, "Cache route batch: \(result.successCount) succeeded, \(result.failureCount) failed — will reconcile on DNS refresh")
                 }
             } else {
-                log(.error, "Cannot apply cached routes: helper not ready (\(HelperManager.shared.helperState.statusText))")
+                let message = "Cannot apply cached routes: helper not ready (\(HelperManager.shared.helperState.statusText))"
+                lastRouteApplyError = message
+                log(.error, message)
+                lastRouteApplyFailedDestinations = Set(routesToAdd.map { $0.destination })
                 return false
             }
         }
 
         let committed = await commitAppliedRoutes(routesToAdd: routesToAdd, allSourceEntries: allSourceEntries, batchFailedDests: batchFailedDests, epoch: epoch, logLabel: "Cache ")
-        guard committed else { return false }
+        guard committed else {
+            lastRouteApplyError = "Cached route apply was preempted before commit"
+            return false
+        }
 
         if batchFailureCount > 0 {
             log(.warning, "Applied routes from cache (\(batchFailureCount) kernel failures — counts approximate)")

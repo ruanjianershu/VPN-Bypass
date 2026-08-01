@@ -424,6 +424,30 @@ final class RouteManagerLogicTests: XCTestCase {
         XCTAssertTrue(config.autoApplyOnVPN)
     }
 
+    func testManagedOpenConnectSuppressesLegacyAutoApplyOnVPNConnect() {
+        XCTAssertFalse(RouteManager.shouldAutoApplyRoutesOnVPNConnect(
+            isVPNConnected: true,
+            wasVPNConnected: false,
+            autoApplyOnVPN: true,
+            isLoading: false,
+            isApplyingRoutes: false,
+            helperInstalled: true,
+            managedOpenConnectEnabled: true
+        ))
+    }
+
+    func testLegacyAutoApplyStillRunsWhenManagedOpenConnectDisabled() {
+        XCTAssertTrue(RouteManager.shouldAutoApplyRoutesOnVPNConnect(
+            isVPNConnected: true,
+            wasVPNConnected: false,
+            autoApplyOnVPN: true,
+            isLoading: false,
+            isApplyingRoutes: false,
+            helperInstalled: true,
+            managedOpenConnectEnabled: false
+        ))
+    }
+
     func testConfigDefaultManageHostsFile() {
         let config = RouteManager.Config()
         XCTAssertTrue(config.manageHostsFile)
