@@ -162,6 +162,54 @@ final class OpenConnectController: ObservableObject {
         await connect(networkAvailable: networkAvailable)
     }
 
+    func refreshConfigurationStatus() {
+        switch state {
+        case .connecting,
+             .connected,
+             .connectedDegraded,
+             .disconnectingConflictingVPN,
+             .reconnecting,
+             .stopping,
+             .waitingForNetwork:
+            return
+        case .disabled,
+             .needsConfiguration,
+             .needsCredential,
+             .disconnected,
+             .authenticationFailed,
+             .configurationFailed,
+             .conflictFailed,
+             .runtimeFailed:
+            break
+        }
+
+        guard let profile = profileProvider.profile else {
+            credentialPresent = false
+            state = .needsConfiguration
+            return
+        }
+
+        guard profile.enabled else {
+            state = .disabled
+            return
+        }
+
+        let validatedProfile: ValidatedOpenConnectProfile
+        do {
+            validatedProfile = try profile.validated()
+            credentialPresent = try credentialStore.contains(for: validatedProfile.id)
+        } catch {
+            state = .configurationFailed
+            lastSanitizedMessage = "OpenConnect profile is invalid"
+            return
+        }
+
+        lastSanitizedMessage = nil
+        state = credentialPresent
+            ? .disconnected(manualSuppression: manuallyDisconnected)
+            : .needsCredential
+    }
+
     func connect(networkAvailable: Bool = true) async {
         manuallyDisconnected = false
         guard let profile = profileProvider.profile else {

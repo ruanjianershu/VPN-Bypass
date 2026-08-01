@@ -103,12 +103,32 @@ final class OpenConnectControllerTests: XCTestCase {
         XCTAssertEqual(disabledProfile.state, OpenConnectConnectionState.disabled)
         XCTAssertEqual(disabledProfileHelper.startCallCount, 0)
     }
+
+    func testRefreshConfigurationStatusReflectsSavedProfileWithoutStartingTunnel() async {
+        let helper = FakeOpenConnectHelper()
+        let provider = MutableOpenConnectProfileProvider(profile: .fixture(enabled: false))
+        let controller = OpenConnectController.fixture(
+            profileProvider: provider,
+            helper: helper
+        )
+
+        await controller.applicationDidLaunch(networkAvailable: true)
+        XCTAssertEqual(controller.state, .disabled)
+
+        provider.profile = .fixture(enabled: true)
+        controller.refreshConfigurationStatus()
+
+        XCTAssertEqual(controller.state, .disconnected(manualSuppression: false))
+        XCTAssertTrue(controller.credentialPresent)
+        XCTAssertEqual(helper.startCallCount, 0)
+    }
 }
 
 @MainActor
 private extension OpenConnectController {
     static func fixture(
         recorder: CallRecorder = CallRecorder(),
+        profileProvider: OpenConnectProfileProviding? = nil,
         credentials: FakeCredentialStore.Mode = .present,
         helper: FakeOpenConnectHelper = FakeOpenConnectHelper(),
         serverRoutes: FakeManagedVPNServerRoutes = FakeManagedVPNServerRoutes(),
@@ -124,7 +144,7 @@ private extension OpenConnectController {
             autoReconnect: autoReconnect
         )
         return OpenConnectController(
-            profileProvider: StaticOpenConnectProfileProvider(profile: profile),
+            profileProvider: profileProvider ?? StaticOpenConnectProfileProvider(profile: profile),
             credentialStore: FakeCredentialStore(mode: credentials, recorder: recorder),
             helper: helper.recording(to: recorder),
             cisco: FakeCiscoConflictController(recorder: recorder),
@@ -182,6 +202,15 @@ private final class CallRecorder: @unchecked Sendable {
 @MainActor
 private struct StaticOpenConnectProfileProvider: OpenConnectProfileProviding {
     var profile: OpenConnectProfile?
+}
+
+@MainActor
+private final class MutableOpenConnectProfileProvider: OpenConnectProfileProviding {
+    var profile: OpenConnectProfile?
+
+    init(profile: OpenConnectProfile?) {
+        self.profile = profile
+    }
 }
 
 private final class FakeCredentialStore: OpenConnectCredentialStoring {

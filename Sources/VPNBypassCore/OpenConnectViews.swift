@@ -38,6 +38,7 @@ struct OpenConnectSettingsTab: View {
         }
         .onAppear {
             viewModel.reload()
+            openConnectController.refreshConfigurationStatus()
         }
     }
 
@@ -89,7 +90,10 @@ struct OpenConnectSettingsTab: View {
                 subtitle: "VPN Bypass will own the OpenConnect tunnel lifecycle",
                 isOn: Binding(
                     get: { viewModel.profile.enabled },
-                    set: { viewModel.setEnabled($0) }
+                    set: {
+                        viewModel.setEnabled($0)
+                        openConnectController.refreshConfigurationStatus()
+                    }
                 )
             )
 
@@ -140,6 +144,7 @@ struct OpenConnectSettingsTab: View {
                viewModel.profile.serverCertificatePin != viewModel.profile.confirmedServerCertificatePin {
                 Button("Confirm exact certificate pin") {
                     viewModel.confirmCertificatePin()
+                    openConnectController.refreshConfigurationStatus()
                 }
                 .buttonStyle(.bordered)
             }
@@ -176,6 +181,7 @@ struct OpenConnectSettingsTab: View {
                     do {
                         try viewModel.savePasswordDraft()
                         saveError = nil
+                        openConnectController.refreshConfigurationStatus()
                     } catch {
                         saveError = String(describing: error)
                     }
@@ -188,6 +194,7 @@ struct OpenConnectSettingsTab: View {
                     do {
                         try viewModel.removePassword()
                         saveError = nil
+                        openConnectController.refreshConfigurationStatus()
                     } catch {
                         saveError = String(describing: error)
                     }
@@ -288,6 +295,7 @@ struct OpenConnectSettingsTab: View {
         do {
             try viewModel.saveProfile()
             saveError = nil
+            openConnectController.refreshConfigurationStatus()
         } catch {
             saveError = String(describing: error)
         }
