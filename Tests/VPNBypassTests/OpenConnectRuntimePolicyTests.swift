@@ -77,7 +77,14 @@ final class OpenConnectRuntimePolicyTests: XCTestCase {
     }
 
     private func validInspector(for manifest: OpenConnectRuntimeManifest) -> FakeRuntimeInspector {
-        let directories = ["", "bin", "lib", "libexec", "etc", "licenses"]
+        var directories: Set<String> = [""]
+        for entry in manifest.files {
+            let components = entry.path.split(separator: "/")
+            guard components.count >= 2 else { continue }
+            for index in 1..<components.count {
+                directories.insert(components[..<index].joined(separator: "/"))
+            }
+        }
         var metadata: [String: RuntimeFileMetadata] = [:]
         for directory in directories {
             metadata[directory] = RuntimeFileMetadata(
@@ -98,6 +105,28 @@ final class OpenConnectRuntimePolicyTests: XCTestCase {
             )
         }
         return FakeRuntimeInspector(metadata: metadata)
+    }
+
+    func testManifestAcceptsNestedNoticeDirectories() {
+        var manifest = validManifest()
+        manifest.files.append(file(
+            "licenses/gmp/COPYING",
+            kind: .notice,
+            hash: String(repeating: "1", count: 64),
+            mode: 0o444,
+            architectures: nil
+        ))
+        XCTAssertNoThrow(try OpenConnectRuntimePolicy.validate(
+            manifest,
+            inspector: validInspector(for: manifest)
+        ))
+
+        let unsafeDirectory = validInspector(for: manifest)
+        unsafeDirectory.metadata["licenses/gmp"]?.type = .symbolicLink
+        XCTAssertThrowsError(try OpenConnectRuntimePolicy.validate(
+            manifest,
+            inspector: unsafeDirectory
+        ))
     }
 
     func testValidRootOwnedManifestPassesInjectedMetadataChecks() throws {

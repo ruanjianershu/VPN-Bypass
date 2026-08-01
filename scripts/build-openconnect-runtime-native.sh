@@ -103,17 +103,30 @@ build_archive() {
   local name="$1" url="$2" sha="$3"
   local archive="$(download_locked "$name" "$url" "$sha")"
   local unpack="$work/src-$name"
+  local configure_args=(--prefix="$prefix" --disable-static)
+  if [[ "$name" == "p11-kit" ]]; then
+    configure_args+=(--without-trust-paths)
+  fi
+  if [[ "$name" == "libxml2" ]]; then
+    configure_args+=(--without-python)
+  fi
   mkdir -p "$unpack"
   tar -xf "$archive" -C "$unpack"
   local source
   source="$(/usr/bin/find "$unpack" -mindepth 1 -maxdepth 1 -type d -print -quit)"
   [[ -n "$source" ]] || { print -u2 "locked archive has no source directory: $name"; exit 1; }
-  (cd "$source" && \
+  local build_source="$source"
+  if [[ "$name" == "gettext" ]]; then
+    build_source="$source/gettext-runtime"
+    [[ -d "$build_source" ]] || { print -u2 "gettext archive is missing gettext-runtime"; exit 1; }
+    configure_args+=(--disable-java)
+  fi
+  (cd "$build_source" && \
     if [[ -x ./configure ]]; then
-      ./configure --prefix="$prefix" --disable-static
+      ./configure "${configure_args[@]}"
     elif [[ -x ./autogen.sh ]]; then
       ./autogen.sh
-      ./configure --prefix="$prefix" --disable-static
+      ./configure "${configure_args[@]}"
     elif [[ -f CMakeLists.txt ]]; then
       cmake -S . -B build -DCMAKE_INSTALL_PREFIX="$prefix" -DBUILD_SHARED_LIBS=ON
       cmake --build build --parallel
@@ -148,9 +161,9 @@ mkdir -p "$work/openconnect-src"
 tar -xf "$openconnect_archive" -C "$work/openconnect-src"
 openconnect_source="$(/usr/bin/find "$work/openconnect-src" -mindepth 1 -maxdepth 1 -type d -print -quit)"
 [[ -n "$openconnect_source" ]] || { print -u2 "OpenConnect archive has no source directory"; exit 1; }
-(cd "$openconnect_source" && ./configure --prefix="$prefix" --disable-static --with-gnutls && make -j"$(sysctl -n hw.ncpu 2>/dev/null || echo 2)" && make install)
+(cd "$openconnect_source" && ./configure --prefix="$prefix" --disable-static --with-gnutls --with-vpnc-script=/Library/PrivilegedHelperTools/com.geiserx.vpnbypass.openconnect-runtime/libexec/vpnc-script && make -j"$(sysctl -n hw.ncpu 2>/dev/null || echo 2)" && make install)
 
-vpnc_script="$(download_locked vpnc-script "$LOCK_VNCSCRIPT_URL" "$LOCK_VNCSCRIPT_SHA")"
+vpnc_script="$(download_locked vpncScript "$LOCK_VNCSCRIPT_URL" "$LOCK_VNCSCRIPT_SHA")"
 cp "$vpnc_script" "$stage/libexec/vpnc-script"
 chmod 555 "$stage/libexec/vpnc-script"
 
@@ -182,7 +195,7 @@ openconnect_license="$(/usr/bin/find "$stage/licenses/openconnect" -type f -prin
 cp "$openconnect_license" "$stage/licenses/OpenConnect-LICENSE"
 chmod 444 "$stage/licenses/OpenConnect-LICENSE"
 
-cp "$prefix/bin/openconnect" "$stage/bin/openconnect"
+cp "$prefix/sbin/openconnect" "$stage/bin/openconnect"
 typeset -a expected_dylibs
 while IFS= read -r dylib; do expected_dylibs+=("$dylib"); done < <("$PYTHON_BIN" - "$lockfile" <<'PY'
 import json,sys
@@ -194,11 +207,12 @@ PY
 )
 for dylib in "${expected_dylibs[@]}"; do
   [[ -n "$dylib" ]] || continue
-  source="$(/usr/bin/find "$prefix/lib" -type f -name "$dylib" -print -quit)"
-  [[ -n "$source" ]] || { print -u2 "locked dylib was not built: $dylib"; exit 1; }
+  source="$prefix/lib/$dylib"
+  [[ -e "$source" ]] || source="$(/usr/bin/find "$prefix/lib" -type f -name "$dylib" -print -quit)"
+  [[ -n "$source" && -e "$source" ]] || { print -u2 "locked dylib was not built: $dylib"; exit 1; }
   cp "$source" "$stage/lib/$dylib"
 done
-[[ -f "$stage/bin/openconnect" ]] || { print -u2 "OpenConnect did not install bin/openconnect"; exit 1; }
+[[ -f "$stage/bin/openconnect" ]] || { print -u2 "OpenConnect did not install sbin/openconnect"; exit 1; }
 
 if /usr/bin/find "$stage" -type l -print -quit | grep -q .; then
   print -u2 "runtime staging contains a symlink"
@@ -215,6 +229,14 @@ is_system_dependency() {
   local dependency="$1"
   [[ "$dependency" == /usr/lib/* || "$dependency" == /System/Library/* ]] || return 1
   [[ "$dependency" != *"//"* && "$dependency" != *"/./"* && "$dependency" != *"/../"* && "$dependency" != */. && "$dependency" != */.. ]]
+}
+
+delete_all_rpaths() {
+  local macho="$1" rpath
+  while IFS= read -r rpath; do
+    [[ -n "$rpath" ]] || continue
+    install_name_tool -delete_rpath "$rpath" "$macho" 2>/dev/null || true
+  done < <(otool -l "$macho" | awk '/LC_RPATH/{seen=1;next} seen && /path/{print $2;seen=0}')
 }
 
 rewrite_dependencies() {
@@ -241,15 +263,14 @@ rewrite_dependencies() {
   done < <(otool -L "$macho" | tail -n +2 | awk '{print $1}')
 }
 
-if file "$stage/bin/openconnect" | grep -q 'Mach-O'; then
-  install_name_tool -add_rpath '@executable_path/../lib' "$stage/bin/openconnect" 2>/dev/null || true
-fi
-
 for macho in "$stage/bin/openconnect" "$stage/lib"/*.dylib(N); do
   [[ -f "$macho" ]] || continue
   if file "$macho" | grep -q 'Mach-O'; then
     rewrite_dependencies "$macho"
-    if [[ "$macho" == *.dylib ]]; then
+    delete_all_rpaths "$macho"
+    if [[ "$macho" == "$stage/bin/openconnect" ]]; then
+      install_name_tool -add_rpath '@executable_path/../lib' "$macho"
+    elif [[ "$macho" == *.dylib ]]; then
       install_name_tool -id "@rpath/${macho:t}" "$macho"
     fi
     actual_arches="$(lipo -archs "$macho" 2>/dev/null || true)"

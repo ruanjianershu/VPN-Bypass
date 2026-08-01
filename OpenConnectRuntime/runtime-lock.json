@@ -27,11 +27,27 @@
     },
     {
       "name": "nettle",
-      "version": "4.0",
-      "url": "https://ftpmirror.gnu.org/gnu/nettle/nettle-4.0.tar.gz",
-      "sha256": "3addbc00da01846b232fb3bc453538ea5468da43033f21bb345cb1e9073f5094",
+      "version": "3.10.2",
+      "url": "https://ftpmirror.gnu.org/gnu/nettle/nettle-3.10.2.tar.gz",
+      "sha256": "fe9ff51cb1f2abb5e65a6b8c10a92da0ab5ab6eaf26e7fc2b675c45f1fb519b5",
       "license": "GPL-2.0-or-later OR LGPL-3.0-or-later",
-      "expectedDylibs": ["libnettle.9.dylib", "libhogweed.7.dylib"]
+      "expectedDylibs": ["libnettle.8.dylib", "libhogweed.6.dylib"]
+    },
+    {
+      "name": "libtasn1",
+      "version": "4.21.0",
+      "url": "https://ftp.gnu.org/gnu/libtasn1/libtasn1-4.21.0.tar.gz",
+      "sha256": "1d8a444a223cc5464240777346e125de51d8e6abf0b8bac742ac84609167dc87",
+      "license": "LGPL-2.1-or-later",
+      "expectedDylibs": ["libtasn1.6.dylib"]
+    },
+    {
+      "name": "libffi",
+      "version": "3.5.2",
+      "url": "https://github.com/libffi/libffi/releases/download/v3.5.2/libffi-3.5.2.tar.gz",
+      "sha256": "f3a3082a23b37c293a4fcd1053147b371f2ff91fa7ea1b2a52e335676bac82dc",
+      "license": "MIT",
+      "expectedDylibs": ["libffi.8.dylib"]
     },
     {
       "name": "p11-kit",
@@ -42,10 +58,18 @@
       "expectedDylibs": ["libp11-kit.0.dylib"]
     },
     {
+      "name": "libxml2",
+      "version": "2.14.6",
+      "url": "https://download.gnome.org/sources/libxml2/2.14/libxml2-2.14.6.tar.xz",
+      "sha256": "7ce458a0affeb83f0b55f1f4f9e0e55735dbfc1a9de124ee86fb4a66b597203a",
+      "license": "MIT",
+      "expectedDylibs": ["libxml2.16.dylib"]
+    },
+    {
       "name": "stoken",
-      "version": "0.93",
-      "url": "https://github.com/stoken-dev/stoken/archive/refs/tags/v0.93.tar.gz",
-      "sha256": "102e2d112b275efcdc20ef438670e4f24f08870b9072a81fda316efcc38aef9c",
+      "version": "0.92",
+      "url": "https://sourceforge.net/projects/stoken/files/stoken-0.92.tar.gz/download",
+      "sha256": "aa2b481b058e4caf068f7e747a2dcf5772bcbf278a4f89bc9efcbf82bcc9ef5a",
       "license": "LGPL-2.1-or-later",
       "expectedDylibs": ["libstoken.1.dylib"]
     },
@@ -88,14 +112,6 @@
       "sha256": "f557911bf6171621e1f72ff35f5b1825bb35b52ed45325dcdee931e5d3c0787a",
       "license": "(GPL-2.0-or-later OR LGPL-3.0-or-later) AND Unicode-TOU AND Unicode-DFS-2016 AND GPL-3.0-or-later AND LGPL-2.1-or-later AND FSFAP-no-warranty-disclaimer",
       "expectedDylibs": ["libidn2.0.dylib"]
-    },
-    {
-      "name": "libtasn1",
-      "version": "4.21.0",
-      "url": "https://ftpmirror.gnu.org/gnu/libtasn1/libtasn1-4.21.0.tar.xz",
-      "sha256": "1d8a444a223cc5464240777346e125de51d8e6abf0b8bac742ac84609167dc87",
-      "license": "LGPL-2.1-or-later",
-      "expectedDylibs": ["libtasn1.6.dylib"]
     },
     {
       "name": "gnutls",

@@ -1,5 +1,6 @@
 #!/bin/zsh
 set -euo pipefail
+PATH="/usr/bin:/bin:/usr/sbin:/sbin:${PATH:-}"
 
 root=""; expected_arch=""; require_root=0
 while (( $# )); do
@@ -16,7 +17,7 @@ fixture="${OPENCONNECT_RUNTIME_TEST_FIXTURE:-0}"
 PYTHON_BIN="${PYTHON_BIN:-/usr/bin/python3}"
 [[ -x "$PYTHON_BIN" ]] || { print -u2 "python3 is required"; exit 1; }
 
-/usr/bin/find "$root" -type l -print -quit | grep -q . && { print -u2 "runtime contains symlink"; exit 1; } || true
+/usr/bin/find "$root" -type l -print -quit | /usr/bin/grep -q . && { print -u2 "runtime contains symlink"; exit 1; } || true
 allowed() {
   case "$1" in
     manifest.json|bin/openconnect|libexec/vpn-bypass-vpnc-adapter|libexec/vpnc-script|etc/ca-bundle.pem|licenses/*|notices/*|lib/*.dylib) return 0;;
@@ -30,10 +31,20 @@ done < <(/usr/bin/find "$root" -type f -print)
 while IFS= read -r path; do
   rel="${path#$root/}"
   case "$rel" in
-    bin|lib|libexec|etc|licenses|notices) ;;
+    bin|lib|libexec|etc|licenses|notices|licenses/*|notices/*) ;;
     *) print -u2 "extra runtime directory: $rel"; exit 1;;
   esac
 done < <(/usr/bin/find "$root" -type d -mindepth 1 -print)
+while IFS= read -r directory; do
+  rel="${directory#$root/}"
+  [[ "$directory" == "$root" ]] && rel="."
+  owner="$(/usr/bin/stat -f '%u:%g:%Lp' "$directory")"
+  if (( require_root )); then
+    [[ "$owner" == 0:0:* ]] || { print -u2 "runtime directory is not root:wheel: $rel"; exit 1; }
+  fi
+  mode="${owner##*:}"
+  (( (8#$mode & 8#022) == 0 && (8#$mode & ~8#755) == 0 )) || { print -u2 "runtime directory mode is unsafe: $rel"; exit 1; }
+done < <(print -r -- "$root"; /usr/bin/find "$root" -type d -mindepth 1 -print)
 [[ -f "$root/manifest.json" ]] || { print -u2 "manifest missing"; exit 1; }
 
 is_system_dependency() {
@@ -74,7 +85,7 @@ assert set(actual)==paths, (set(actual)-paths,paths-set(actual))
 if not fixture:
   for path in actual:
     full=os.path.join(root,path)
-    is_macho='Mach-O' in subprocess.check_output(['file',full],text=True)
+    is_macho='Mach-O' in subprocess.check_output(['/usr/bin/file',full],text=True)
     kind=next(e['kind'] for e in entries if e['path']==path)
     if is_macho and kind not in ('executable','dylib'):
       raise SystemExit(f'Mach-O file has non-binary manifest kind: {path}')
@@ -83,17 +94,8 @@ if not fixture:
 PY
 
 if [[ "$fixture" != 1 ]]; then
-  for directory in "$root" "$root/bin" "$root/lib" "$root/libexec" "$root/etc" "$root/licenses" "$root/notices"; do
-    [[ -d "$directory" ]] || continue
-    owner="$(stat -f '%u:%g:%Lp' "$directory")"
-    if (( require_root )); then
-      [[ "$owner" == 0:0:* ]] || { print -u2 "runtime directory is not root:wheel: $directory"; exit 1; }
-    fi
-    mode="${owner##*:}"
-    (( (8#$mode & 8#022) == 0 && (8#$mode & ~8#755) == 0 )) || { print -u2 "runtime directory mode is unsafe: $directory"; exit 1; }
-  done
   while IFS= read -r path; do
-    [[ "$(file "$path")" == *Mach-O* ]] || continue
+    [[ "$(/usr/bin/file "$path")" == *Mach-O* ]] || continue
     rel="${path#$root/}"
     case "$rel" in
       bin/openconnect|libexec/vpn-bypass-vpnc-adapter|lib/*.dylib) ;;
@@ -113,12 +115,12 @@ if [[ "$fixture" != 1 ]]; then
         /opt/homebrew/*|/usr/local/*|/*) print -u2 "non-system absolute dependency: $dependency"; exit 1;;
         *) print -u2 "unrecognized dependency: $dependency"; exit 1;;
       esac
-    done < <(otool -L "$path" | tail -n +2 | awk '{print $1}')
+    done < <(/usr/bin/otool -L "$path" | /usr/bin/tail -n +2 | /usr/bin/awk '{print $1}')
     if [[ "$path" == "$root/lib/"*.dylib ]]; then
-      dylib_id="$(otool -D "$path" | tail -n +2)"
+      dylib_id="$(/usr/bin/otool -D "$path" | /usr/bin/tail -n +2)"
       [[ "$dylib_id" == "@rpath/${path:t}" ]] || { print -u2 "unexpected dylib ID: $path"; exit 1; }
     fi
-    minos="$(vtool -show-build "$path" | awk '/minos/{print $2; exit}')"
+    minos="$(/usr/bin/vtool -show-build "$path" | /usr/bin/awk '/minos/{print $2; exit}')"
     "$PYTHON_BIN" - "$minos" <<'PY' || { print -u2 "deployment target above 13: $path"; exit 1; }
 import sys
 value=sys.argv[1]
@@ -131,7 +133,7 @@ PY
     slices=(arm64 x86_64)
     [[ -n "$expected_arch" ]] && slices=("$expected_arch")
     for slice in "${slices[@]}"; do
-      slice_minos="$(vtool -show-build -arch "$slice" "$path" 2>/dev/null | awk '/minos/{print $2; exit}')"
+      slice_minos="$(/usr/bin/vtool -show-build -arch "$slice" "$path" 2>/dev/null | /usr/bin/awk '/minos/{print $2; exit}')"
       [[ -n "$slice_minos" ]] || { print -u2 "missing $slice build version: $path"; exit 1; }
       "$PYTHON_BIN" - "$slice_minos" <<'PY' || { print -u2 "slice deployment target above 13: $path"; exit 1; }
 import sys
@@ -142,7 +144,7 @@ except Exception:
 raise SystemExit(0 if (major, minor) <= (13, 0) else 1)
 PY
     done
-    actual_arches="$(lipo -archs "$path" 2>/dev/null || true)"
+    actual_arches="$(/usr/bin/lipo -archs "$path" 2>/dev/null || true)"
     [[ -n "$actual_arches" ]] || { print -u2 "cannot read exact architectures: $path"; exit 1; }
     "$PYTHON_BIN" - "$actual_arches" "$expected_arch" <<'PY' || { print -u2 "wrong or unexpected architecture set: $path"; exit 1; }
 import sys
@@ -150,7 +152,7 @@ actual = tuple(sorted(sys.argv[1].split()))
 expected = tuple(sorted((sys.argv[2],) if sys.argv[2] else ("arm64", "x86_64")))
 raise SystemExit(0 if actual == expected else 1)
 PY
-    rpaths="$(otool -l "$path" | awk '/LC_RPATH/{seen=1;next} seen && /path/{print $2;seen=0}')"
+    rpaths="$(/usr/bin/otool -l "$path" | /usr/bin/awk '/LC_RPATH/{seen=1;next} seen && /path/{print $2;seen=0}')"
     if [[ "$path" == "$root/bin/openconnect" ]]; then
       [[ "$rpaths" == '@executable_path/../lib' ]] || { print -u2 "unexpected executable rpath"; exit 1; }
     else
@@ -173,7 +175,7 @@ for path,e in entries.items():
         continue
     full=os.path.join(root,path)
     try:
-        lines=subprocess.check_output(['otool','-L',full],text=True,stderr=subprocess.STDOUT).splitlines()[1:]
+        lines=subprocess.check_output(['/usr/bin/otool','-L',full],text=True,stderr=subprocess.STDOUT).splitlines()[1:]
     except Exception as exc:
         raise SystemExit(f'cannot inspect {path}: {exc}')
     actual=[]

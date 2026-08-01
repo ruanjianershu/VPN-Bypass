@@ -13,8 +13,9 @@ and distributed dynamic libraries.
   * The adapter persists the script's `VPNPID` and split-route variables so
     disconnect/recovery addresses the same route and resolver backup files;
     it never relies on a relauncher's parent PID.
-* GMP, GnuTLS, Nettle, p11-kit, stoken, gettext, CA certificates,
-  libunistring, json-c, libidn2, libtasn1, libtommath, and libtomcrypt are
+* GMP, GnuTLS, Nettle, p11-kit, libffi, libxml2, stoken, gettext,
+  CA certificates, libunistring, json-c, libidn2, libtasn1, libtommath,
+  and libtomcrypt are
   locked build inputs. Only libraries named by an entry's `expectedDylibs`
   field are copied into the runtime; all source inputs remain hash-checked and
   are included in the corresponding-source archive under the SPDX licenses

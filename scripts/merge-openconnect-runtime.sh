@@ -1,5 +1,6 @@
 #!/bin/zsh
 set -euo pipefail
+PATH="/usr/bin:/bin:/usr/sbin:/sbin:${PATH:-}"
 umask 022
 
 arm64=""; x86_64=""; output=""; adapter=""
@@ -23,14 +24,24 @@ allowed_path() {
     *) return 1 ;;
   esac
 }
+allowed_directory() {
+  case "$1" in
+    bin|lib|libexec|etc|licenses|notices|licenses/*|notices/*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
 check_root() {
   local root="$1"
-  /usr/bin/find "$root" -type l -print -quit | grep -q . && { print -u2 "native runtime contains symlink"; exit 1; } || true
+  /usr/bin/find "$root" -type l -print -quit | /usr/bin/grep -q . && { print -u2 "native runtime contains symlink"; exit 1; } || true
   while IFS= read -r path; do
     local rel="${path#$root/}"
     [[ "$rel" == "$root" ]] && continue
     allowed_path "$rel" || { print -u2 "unexpected runtime path: $rel"; exit 1; }
   done < <(/usr/bin/find "$root" -type f -print)
+  while IFS= read -r path; do
+    local rel="${path#$root/}"
+    allowed_directory "$rel" || { print -u2 "unexpected runtime directory: $rel"; exit 1; }
+  done < <(/usr/bin/find "$root" -type d -mindepth 1 -print)
   [[ -f "$root/bin/openconnect" && -f "$root/libexec/vpnc-script" && -f "$root/etc/ca-bundle.pem" ]] || {
     print -u2 "native runtime is incomplete"; exit 1;
   }
@@ -54,21 +65,21 @@ for rel in "${paths[@]}"; do
   a="$arm64/$rel"; b="$x86_64/$rel"; out="$tmp/$rel"
   [[ -f "$a" && -f "$b" ]] || { print -u2 "native roots differ: $rel"; exit 1; }
   mkdir -p "$out:h"
-  if file "$a" | grep -q 'Mach-O' && file "$b" | grep -q 'Mach-O'; then
-    lipo -create "$a" "$b" -output "$out"
-    codesign --force --sign - "$out"
+  if /usr/bin/file "$a" | /usr/bin/grep -q 'Mach-O' && /usr/bin/file "$b" | /usr/bin/grep -q 'Mach-O'; then
+    /usr/bin/lipo -create "$a" "$b" -output "$out"
+    /usr/bin/codesign --force --sign - "$out"
   else
-    cmp -s "$a" "$b" || { print -u2 "non-Mach-O input differs: $rel"; exit 1; }
+    /usr/bin/cmp -s "$a" "$b" || { print -u2 "non-Mach-O input differs: $rel"; exit 1; }
     cp "$a" "$out"
   fi
-  chmod "$(stat -f '%Lp' "$a")" "$out"
+  chmod "$(/usr/bin/stat -f '%Lp' "$a")" "$out"
 done
 
 [[ -n "$adapter" ]] || { print -u2 "--adapter must point to the universal trusted adapter"; exit 1; }
-[[ -f "$adapter" && "$(file "$adapter")" == *Mach-O* ]] || { print -u2 "adapter is not a Mach-O"; exit 1; }
+[[ -f "$adapter" && "$(/usr/bin/file "$adapter")" == *Mach-O* ]] || { print -u2 "adapter is not a Mach-O"; exit 1; }
 cp "$adapter" "$tmp/libexec/vpn-bypass-vpnc-adapter"
 chmod 555 "$tmp/libexec/vpn-bypass-vpnc-adapter"
-codesign --force --sign - "$tmp/libexec/vpn-bypass-vpnc-adapter"
+/usr/bin/codesign --force --sign - "$tmp/libexec/vpn-bypass-vpnc-adapter"
 
 "$PYTHON_BIN" - "$tmp" <<'PY'
 import hashlib, json, os, stat, subprocess, sys
@@ -84,7 +95,7 @@ for dirpath, _, names in os.walk(root):
       install='@rpath/'+name if kind=='dylib' else None
       deps=[]
       try:
-        out=subprocess.check_output(['otool','-L',path],text=True,stderr=subprocess.DEVNULL)
+        out=subprocess.check_output(['/usr/bin/otool','-L',path],text=True,stderr=subprocess.DEVNULL)
         deps=[line.strip().split(' (compatibility')[0] for line in out.splitlines()[1:] if line.strip()]
       except Exception: pass
     elif rel=='libexec/vpn-bypass-vpnc-adapter': kind='executable'; arch=['arm64','x86_64']; install=None; deps=[]

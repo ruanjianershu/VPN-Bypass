@@ -15,8 +15,22 @@ lockfile="$repo_root/OpenConnectRuntime/runtime-lock.json"
 rg -q 'MACOSX_DEPLOYMENT_TARGET=13\.0' "$build_script"
 rg -q 'OPENCONNECT_BUILD_TOOL_PATH' "$build_script"
 rg -q 'PKG_CONFIG_LIBDIR=' "$build_script"
+rg -q -- '--without-trust-paths' "$build_script"
+rg -q -- '--without-python' "$build_script"
+rg -q 'gettext-runtime' "$build_script"
+rg -q --fixed-strings -- '--with-vpnc-script=/Library/PrivilegedHelperTools/com.geiserx.vpnbypass.openconnect-runtime/libexec/vpnc-script' "$build_script"
+rg -q --fixed-strings -- 'download_locked vpncScript "$LOCK_VNCSCRIPT_URL" "$LOCK_VNCSCRIPT_SHA"' "$build_script"
+rg -q --fixed-strings -- 'cp "$prefix/sbin/openconnect" "$stage/bin/openconnect"' "$build_script"
+rg -q --fixed-strings -- 'source="$prefix/lib/$dylib"' "$build_script"
+rg -q --fixed-strings -- '[[ -e "$source" ]] || source="$(/usr/bin/find "$prefix/lib" -type f -name "$dylib" -print -quit)"' "$build_script"
+if rg -q --fixed-strings -- '$prefix/bin/openconnect' "$build_script"; then
+    print -u2 "OpenConnect installs into prefix/sbin, not prefix/bin"
+    exit 1
+fi
 rg -q 'install_name_tool' "$build_script"
 rg -q 'install_name_tool.*-change' "$build_script"
+rg -q 'install_name_tool.*-delete_rpath' "$build_script"
+rg -q --fixed-strings -- 'delete_all_rpaths "$macho"' "$build_script"
 rg -q 'otool -L' "$build_script"
 rg -q '@rpath' "$build_script"
 rg -q 'VPNPID' "$repo_root/Sources/VPNBypassVpncAdapter/AdapterMain.swift"
@@ -32,10 +46,24 @@ assert lock["deploymentTarget"] == "13.0"
 items = [lock["openConnect"], lock["vpncScript"], *lock["dependencies"]]
 order = {item["name"]: index for index, item in enumerate(lock["dependencies"])}
 for before, after in (("gmp", "nettle"), ("nettle", "gnutls"),
-                      ("libtasn1", "gnutls"), ("libunistring", "gnutls"),
+                      ("libffi", "p11-kit"),
+                      ("libtasn1", "p11-kit"), ("libtasn1", "gnutls"),
+                      ("libxml2", "stoken"), ("libunistring", "gnutls"),
                       ("p11-kit", "gnutls")):
     assert order[before] < order[after], (before, after)
 for item in items:
+    if item.get("name") == "nettle":
+        assert item["version"].startswith("3."), item["version"]
+        assert item["expectedDylibs"] == ["libnettle.8.dylib", "libhogweed.6.dylib"], item["expectedDylibs"]
+    if item.get("name") == "libtasn1" and item["version"] == "4.21.0":
+        assert item["url"].endswith(".tar.gz"), item["url"]
+    if item.get("name") == "stoken":
+        assert "archive/refs/tags" not in item["url"], item["url"]
+        assert "sourceforge.net/projects/stoken/files/" in item["url"], item["url"]
+    if item.get("name") == "gettext":
+        assert item["expectedDylibs"] == ["libintl.8.dylib"], item["expectedDylibs"]
+    if item.get("name") == "libxml2":
+        assert item["expectedDylibs"] == ["libxml2.16.dylib"], item["expectedDylibs"]
     for key in ("version", "url", "sha256", "license"):
         # vpncScript calls its source identifier a revision rather than version.
         if key == "version" and "version" not in item:
